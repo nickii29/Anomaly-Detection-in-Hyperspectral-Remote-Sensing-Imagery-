@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import csv
+from html import parser
 from pathlib import Path
 
 import torch
@@ -153,37 +154,37 @@ def build_and_score_pipeline_single(
 
     print("[INFO] Listing feature files from:", features_folder)
     all_files = utils.list_feature_files(features_folder)
-
-    # Separate normal and anomalous according to CSV
-    normal_files = []
-    anomalous_files = []
+# NUOVA LOGICA NICOLETTA
+    memory_files = []      # Only PRE
+    normal_test_files = [] # Only POST normal
+    anomalous_files = []   # Only POST anomalous
 
     for p in all_files:
         stem = Path(p).stem
         if stem not in label_map:
-            print(f"[WARN] Feature file {p} not found in label CSV; treating as normal (label=0).")
-            lbl = 0
+            print(f"[WARN] Feature file {p} not found in label CSV; skipping.")
+            continue
+            
+        lbl = label_map[stem]
+
+        if "_pre" in stem.lower():
+            if lbl == 1:
+                print(f"[WARN] Found a _pre image labeled as anomalous! Stem: {stem}")
+            # All PRE images go to the Memory Bank
+            memory_files.append(p)
+        elif "_post" in stem.lower():
+            if lbl == 0:
+                # Normal POST image goes to test set
+                normal_test_files.append(p)
+            else:
+                # Anomalous POST image goes to test set
+                anomalous_files.append(p)
         else:
-            lbl = label_map[stem]
+            print(f"[WARN] Filename {stem} does not contain _pre or _post. Skipping.")
 
-        if lbl == 0:
-            normal_files.append(p)
-        else:
-            anomalous_files.append(p)
-
-    print(f"[INFO] Using {len(normal_files)} normal files and {len(anomalous_files)} anomalous files.")
-
-    # Optional dataset-specific thinning (kept here for consistency)
-    if dataset_name.lower() == "copernicuspretrain":
-        print("[INFO] Using only one-third of normal images for CopernicusPretrain dataset.")
-        normal_files = normal_files[::3]
-
-    # Alternating split on NORMALS only
-    memory_files, normal_test_files = alternating_split(normal_files)
-    print(f"[INFO] Memory bank will use {len(memory_files)} normal images.")
-    print(f"[INFO] Normal test set contains {len(normal_test_files)} normal images.")
-    print(f"[INFO] Anomalous test set contains {len(anomalous_files)} anomalous images.")
-
+    print(f"[INFO] Using {len(memory_files)} PRE images for Memory Bank.")
+    print(f"[INFO] Normal test set contains {len(normal_test_files)} normal POST images.")
+    print(f"[INFO] Anomalous test set contains {len(anomalous_files)} anomalous POST images.")
     # Build / load memory bank
     if load_existing and bank_path.exists():
         print(f"[INFO] Loading existing memory bank from {bank_path}...")
@@ -239,7 +240,6 @@ def build_and_score_pipeline_single(
 
     print("[INFO] Done (single-folder + CSV mode).")
 
-
 def parse_args():
     parser = argparse.ArgumentParser()
 
@@ -258,7 +258,7 @@ def parse_args():
         type=str,
         help="CSV with sample_name,label used to split normal and anomalous features.",
     )
-
+ 
     parser.add_argument("--bank-dir", type=str, default="banks")
     parser.add_argument("--results-root", type=str, default="results")
     parser.add_argument("--dataset-name", type=str, required=True)

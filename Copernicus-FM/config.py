@@ -12,7 +12,9 @@ from utils.spectral_meta import get_spectral_metadata
 DATASET = "floga"
 
 # Default output directory (matches HyperFree style)
-OUTPUT_DIR = Path("Extracted Features/features")
+
+#OUTPUT_DIR = Path("/data/datasets/ndepalma/Copernicus-FM/baseline_repro_copernicus")
+#OUTPUT_DIR = Path("/data/datasets/ndepalma/patchcore/features/floga_matteo_finetuned")
 
 # Resolve spectral metadata once (no external files)
 WAVELENGTHS, BANDWIDTHS = get_spectral_metadata(DATASET)
@@ -31,8 +33,19 @@ class BackboneConfig:
     wavelengths_path: Optional[Path] = None
     bandwidth_path: Optional[Path] = None
 
-    checkpoint_path: Path = Path("ckpt/copernicus_floga_semisupervised_best_fourthrun.pt") #CopernicusFM_ViT_base_varlang_e100.pth
-    output_dir: Path = OUTPUT_DIR
+    #checkpoint_path: Path = Path("ckpt/copernicus_floga_semisupervised_best_fourthrun.pt") #CopernicusFM_ViT_base_varlang_e100.pth
+    #checkpoint_path: Path = Path("/data/datasets/ndepalma/ckpt_matteo_repro/copernicus_floga_semisupervised_best.pt")
+    #checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt/copernicus_floga_semisupervised_best.pt")
+    #checkpoint_path: Path = Path("/data/datasets/Copernicus-FM/ckpt/copernicus_floga_semisupervised_best_fourthrun.pt")
+    #checkpoint_path: Path = Path("/data/datasets/Copernicus-FM/ckpt/CopernicusFM_ViT_base_varlang_e100.pth")
+    #checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt_nuova_proposta_copernicus/copernicus_floga_semisupervised_best.pt")
+    checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt_matteo_margin100/copernicus_floga_semisupervised_best.pt")
+    #output_dir: Path = OUTPUT_DIR
+    #output_dir: Path = Path("Extracted_Features/baseline_repro_copernicus")
+    #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/baseline_copernicus_nuovi_split")
+    #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_nuovi_split")
+    output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_margin100")
+
 
     batch_size: int = 4
     num_workers: int = 0
@@ -84,13 +97,14 @@ _DATASET_DEFAULTS = {
     },
     "floga": {
         "data_dirs": [
-            Path("../FLOGA/FLOGA_PRE"),
-            Path("../FLOGA/FLOGA_POST"),
-        ],
+            Path("/data/datasets/FLOGA/FLOGA_PRE"),
+            Path("/data/datasets/FLOGA/FLOGA_POST"),
+    ],
         "gsd_meters": 20.0,
 
         # NEW: default CSV (change to train/val/test as needed)
-        "images_csv": Path("../FLOGA/finetuning data/floga_splits/images_test_semisupervised.csv"),
+        #"images_csv": Path("/data/datasets/FLOGA/finetuning data/floga_splits/images_test_semisupervised.csv"),
+        "images_csv": Path("/data/datasets/ndepalma/new_split/images_test_semisupervised.csv"),
     },
 }
 

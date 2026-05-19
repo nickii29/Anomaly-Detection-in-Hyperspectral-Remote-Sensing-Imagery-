@@ -549,8 +549,141 @@ def gradient_sanity_check(
     # Clean up grads before real training
     student.zero_grad(set_to_none=True)
 
-
 def train_one_epoch(
+    teacher: torch.nn.Module,
+    student: torch.nn.Module,
+    loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    center: torch.Tensor,
+    use_amp: bool,
+    scaler: torch.cuda.amp.GradScaler,
+    lambda_center: float,
+    lambda_distill: float,
+    lambda_anom: float,
+    anom_margin: float,
+    teacher_cache: Dict[str, torch.Tensor],
+    margin_only: bool = False,
+) -> float:
+    student.train()
+    running_loss = 0.0
+    num_batches = 0
+
+    center_device = center.to(device)
+
+    for batch in tqdm(
+        loader,
+        desc="Training (margin-only)" if margin_only else "Training",
+        unit="batch",
+        leave=False,
+    ):
+        labels_cpu = batch["label"]   # [B] on CPU
+        paths = batch["path"]         # list[str]
+        optimizer.zero_grad(set_to_none=True)
+
+        # FIX: maschera booleana che identifica le immagini _post sul batch corrente.
+        # Le _pre NON partecipano né alla center loss né alla margin loss:
+        # contribuiscono solo alla distillation (che mantiene il modello vicino al teacher).
+        is_post_cpu = torch.tensor(
+            ["_post" in Path(p).name for p in paths], dtype=torch.bool
+        )  # [B], su CPU
+
+        if margin_only:
+            # ======== MARGIN-ONLY MODE ========
+            # Solo _post anomale: _pre e _post normali vengono scartate.
+            anom_post_mask_cpu = (labels_cpu == 1) & is_post_cpu
+            if not anom_post_mask_cpu.any():
+                continue
+
+            images_anom = batch["image"][anom_post_mask_cpu].to(device, non_blocking=True)
+            meta_info_anom = batch["meta_info"][anom_post_mask_cpu].to(device, non_blocking=True)
+            wavelengths_anom = batch["wavelengths"][anom_post_mask_cpu].to(device, non_blocking=True)
+            bandwidth_anom = batch["bandwidth"][anom_post_mask_cpu].to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                student_features = student(images_anom, meta_info_anom, wavelengths_anom, bandwidth_anom)
+                z_anom = get_embedding(student_features)  # [B_anom, D]
+
+                diff_anom = z_anom - center_device.to(z_anom.dtype)
+                d_anom = torch.norm(diff_anom, dim=1)
+
+                # DEBUG: stampa le distanze al centro per verificare che il margine
+                # non sia già soddisfatto (se d_anom.mean() > anom_margin, la loss
+                # sarà sempre 0 e il modello non impara nulla).
+                print(f"[DEBUG margin-only] d_anom mean={d_anom.mean().item():.4f} "
+                      f"min={d_anom.min().item():.4f} margin={anom_margin:.4f}")
+
+                margin_term = torch.clamp(anom_margin - d_anom, min=0.0)
+                loss_anom = (margin_term ** 2).mean()
+                loss = lambda_anom * loss_anom
+
+        else:
+            # ======== FULL LOSS MODE ========
+            labels = labels_cpu.to(device)
+            is_post = is_post_cpu.to(device)  # [B], su device
+
+            images = batch["image"].to(device, non_blocking=True)
+            meta_info = batch["meta_info"].to(device, non_blocking=True)
+            wavelengths = batch["wavelengths"].to(device, non_blocking=True)
+            bandwidth = batch["bandwidth"].to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                z_teacher = torch.stack([teacher_cache[p] for p in paths]).to(device)  # [B,D]
+
+                student_features = student(images, meta_info, wavelengths, bandwidth)
+                z_student = get_embedding(student_features)  # [B,D]
+
+                # FIX: center loss solo sulle _post.
+                # Le _pre (is_post=False) NON entrano nella center loss:
+                # spingere le _pre verso il centro distorcerebbe la geometria
+                # perché PatchCore usa _pre diverse (quelle del test) come memory bank.
+                normal_mask = (labels == 0) & is_post   # _post normali
+                anom_mask   = (labels == 1) & is_post   # _post anomale
+
+                center_losses = []
+
+                if normal_mask.any():
+                    z_norm = z_student[normal_mask]
+                    diff_center_norm = z_norm - center_device.to(z_norm.dtype)
+                    loss_center_norm = diff_center_norm.pow(2).sum(dim=1).mean()
+                    center_losses.append(loss_center_norm)
+
+                if anom_mask.any():
+                    z_anom = z_student[anom_mask]
+                    diff_anom = z_anom - center_device.to(z_anom.dtype)
+                    d_anom = torch.norm(diff_anom, dim=1)
+
+                    # DEBUG: stessa verifica del margine in full mode.
+                    print(f"[DEBUG full] d_anom mean={d_anom.mean().item():.4f} "
+                          f"min={d_anom.min().item():.4f} margin={anom_margin:.4f}")
+
+                    margin_term = torch.clamp(anom_margin - d_anom, min=0.0)
+                    loss_anom_margin = (margin_term ** 2).mean()
+                    center_losses.append(lambda_anom * loss_anom_margin)
+
+                if center_losses:
+                    loss_center_total = sum(center_losses)
+                else:
+                    loss_center_total = torch.tensor(0.0, device=device, dtype=z_student.dtype)
+
+                # FIX: distillation su TUTTI i campioni del batch (sia _pre che _post).
+                # Le _pre contribuiscono solo qui: vogliamo che il modello non dimentichi
+                # come rappresentare le immagini pre-evento, perché sono la memory bank del test.
+                diff_distill = z_student - z_teacher.to(z_student.dtype)
+                loss_distill = diff_distill.pow(2).sum(dim=1).mean()
+
+                loss = lambda_center * loss_center_total + lambda_distill * loss_distill
+
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+
+        running_loss += loss.item()
+        num_batches += 1
+
+    return running_loss / max(num_batches, 1)
+
+'''def train_one_epoch(
     teacher: torch.nn.Module,  # unused but kept for signature compatibility
     student: torch.nn.Module,
     loader: DataLoader,
@@ -673,7 +806,7 @@ def train_one_epoch(
         running_loss += loss.item()
         num_batches += 1
 
-    return running_loss / max(num_batches, 1)
+    return running_loss / max(num_batches, 1)  '''
 
 
 # ========= METRIC HELPERS (reused by PatchCore eval) =========
@@ -754,22 +887,11 @@ def evaluate_patchcore(
     device: torch.device,
     use_amp: bool,
 ) -> Dict[str, float | List[List[int]]]:
-    """
-    PatchCore-style evaluation on the VALIDATION set:
-
-      - Run encoder on all val samples -> feature maps
-      - Split NORMAL samples into:
-            * half for memory bank (alternating split)
-            * half for normal test
-      - All ANOMALOUS samples go to anomalous test
-      - Build MemoryBank(sampling_ratio=0.1, coreset='random')
-      - Compute image-level scores on normal_test + anomalous
-      - Return metrics (AUROC, best F1, etc.)
-    """
+    
 
     encoder.eval()
-
-    normal_sets: List[pc_utils.FeatureSet] = []
+    memory_sets: List[pc_utils.FeatureSet] = []
+    normal_test_sets: List[pc_utils.FeatureSet] = []
     anomalous_sets: List[pc_utils.FeatureSet] = []
     label_map: Dict[str, int] = {}
 
@@ -790,33 +912,30 @@ def evaluate_patchcore(
             B, C, H, W = feats.shape
 
             for i in range(B):
-                img_name = Path(paths[i]).name  # full filename, e.g. "..._pre.pt"
+                img_name = Path(paths[i]).name
                 lbl = int(labels[i])
-                fmap = feats[i]  # [C,H,W]
+                fmap = feats[i]
 
-                patches = pc_utils.flatten_feature_map(fmap)  # [H*W, C]
+                patches = pc_utils.flatten_feature_map(fmap)
                 fs = pc_utils.FeatureSet(
                     image_name=img_name,
                     patches=patches,
                     spatial_size=(H, W),
                 )
-
                 label_map[img_name] = lbl
-                if lbl == 0:
-                    normal_sets.append(fs)
-                else:
-                    anomalous_sets.append(fs)
 
-    # Sort normals by image_name to get deterministic alternating split
-    normal_sets.sort(key=lambda fs: fs.image_name)
+                # --- LA TUA NUOVA LOGICA PRE/POST ---
+                if "_pre" in img_name:
+                    memory_sets.append(fs)
+                elif "_post" in img_name:
+                    if lbl == 0:
+                        normal_test_sets.append(fs)
+                    else:
+                        anomalous_sets.append(fs)
 
-    # Alternating split: even indices -> memory, odd -> normal test
-    memory_sets = normal_sets[::2]
-    normal_test_sets = normal_sets[1::2]
-
-    print(f"[PatchCore] Normal val samples: {len(normal_sets)} "
-          f"(memory: {len(memory_sets)}, normal test: {len(normal_test_sets)})")
-    print(f"[PatchCore] Anomalous val samples: {len(anomalous_sets)}")
+    print(f"[PatchCore - NUOVA PROPOSTA] Memory Bank (PRE): {len(memory_sets)}")
+    print(f"[PatchCore - NUOVA PROPOSTA] Normal Test (POST-NN): {len(normal_test_sets)}")
+    print(f"[PatchCore - NUOVA PROPOSTA] Anomaly Test (POST-NA): {len(anomalous_sets)}")
 
     # Build memory bank
     bank = pc_memory_bank.MemoryBank(

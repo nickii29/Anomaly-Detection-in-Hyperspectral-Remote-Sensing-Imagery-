@@ -26,12 +26,17 @@ class BackboneConfig:
 
     checkpoint_path: Path = field(
         default_factory=lambda: Path(
-            os.getenv("HYPERFREE_BACKBONE_CKPT", "ckpt/hyperfree_floga_semisupervised_best_fourthrun.pt")      
+            #os.getenv("HYPERFREE_BACKBONE_CKPT", "ckpt/hyperfree_floga_semisupervised_best_fourthrun.pt")     
+            #os.getenv("HYPERFREE_BACKBONE_CKPT", "/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/ckpt_temporal/hyperfree_floga_semisupervised_best.pt")
+            #os.getenv("HYPERFREE_BACKBONE_CKPT", "ckpt/HyperFree-b.pth")
+            os.getenv("HYPERFREE_BACKBONE_CKPT", "/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/ckpt_nuova_proposta/hyperfree_floga_semisupervised_best.pt")
         )
     )
-    # Ho corretto questo path per assicurarmi che scriva nella TUA cartella
-    output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/features")
-
+    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/features")
+    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/baseline_repro_hyperfree")
+    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/baseline_nuova_proposta_hyperfree")
+    output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/finetuned_nuova_proposta_hyperfree")
+    
     batch_size: int = 2
     num_workers: int = 0
     pin_memory: bool = False
@@ -60,7 +65,8 @@ class BackboneConfig:
                 ],
                 "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/wavelengths_floga.npy"),
                 "gsd_meters": 20.0,
-                "images_csv": Path("/data/datasets/FLOGA/finetuning data/floga_splits/images_test_semisupervised.csv"),
+                #"images_csv": Path("/data/datasets/FLOGA/finetuning data/floga_splits/images_test_semisupervised.csv"),
+                "images_csv": Path("/data/datasets/ndepalma/new_split/images_test_semisupervised.csv"),
             },
         }
 
