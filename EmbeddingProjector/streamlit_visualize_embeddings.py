@@ -4,49 +4,96 @@ import plotly.express as px
 import os
 from PIL import Image
 from streamlit_plotly_events2 import plotly_events
-
-# ===== Load metadata =====
-csv_path = "../../../data/datasets/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_spectralearth7bands_activefire.csv"
-df = pd.read_csv(csv_path)
-
-# ===== Streamlit setup =====
+from sklearn.metrics import silhouette_score
+ 
+# ============================================================
+# CONFIG
+# ============================================================
+ 
+CSV_PATHS = {
+    "anysat":     "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv",
+    "hyperfree":  "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_finetuned.csv",
+    "copernicus": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_finetuned.csv",
+}
+ 
+# ============================================================
+# PAGE SETUP
+# ============================================================
+ 
 st.set_page_config(layout="wide")
 st.title("UMAP Embedding Explorer")
-
-# ===== UMAP + Image Viewer Columns =====
-left_col, right_col = st.columns([3, 2])  # Plot 3/5 width, Image 2/5
-
+ 
+# ============================================================
+# BACKBONE SELECTOR
+# ============================================================
+ 
+backbone = st.selectbox("Seleziona Backbone", list(CSV_PATHS.keys()))
+csv_path = CSV_PATHS[backbone]
+ 
+if not os.path.exists(csv_path):
+    st.error(f"CSV non trovato: {csv_path}\nLancia prima `generate_umap_all_backbones.py`.")
+    st.stop()
+ 
+df = pd.read_csv(csv_path)
+df["anomaly_label"] = df["anomaly_label"].astype(str)
+ 
+# ============================================================
+# SILHOUETTE SCORE
+# ============================================================
+ 
+X = df[["x", "y"]].values
+y = df["anomaly_label"].astype(int).values
+ 
+# Silhouette requires at least 2 distinct labels and >1 sample per label
+unique_labels = df["anomaly_label"].nunique()
+if unique_labels >= 2 and len(df) > 1:
+    score = silhouette_score(X, y, sample_size=min(5000, len(df)), random_state=42)
+    st.metric(
+        label="Silhouette Score (anomaly_label)",
+        value=f"{score:.4f}",
+        help="Più alto è (max 1.0), più separati sono i cluster normali / anomali nello spazio UMAP.",
+    )
+else:
+    st.info("Silhouette Score non calcolabile: serve almeno un campione per classe.")
+ 
+# ============================================================
+# LAYOUT: UMAP  |  IMAGE VIEWER
+# ============================================================
+ 
+left_col, right_col = st.columns([3, 2])
+ 
 with left_col:
     st.subheader("UMAP Projection")
-
+ 
     if not df.empty:
-        # Use image_path as unique identifier
         df["uid"] = df["image_path"]
-
-        # Assign consistent color per split
-        unique_splits = df['split'].unique()
-        num_colors = len(unique_splits)
-        color_sequence = px.colors.qualitative.Set3
-        while len(color_sequence) < num_colors:
-            color_sequence += color_sequence
-
-        # Plot with uid as part of hover_data
+ 
+        # Anomali disegnati sopra i normali
+        df = df.sort_values("anomaly_label").reset_index(drop=True)
+ 
         fig = px.scatter(
             df,
             x="x",
             y="y",
-            color="split",
-            hover_data=["label"],
-            title="UMAP Projection of Feature Embeddings",
-            color_discrete_sequence=color_sequence[:num_colors]
+            color="anomaly_label",
+            hover_data=["label", "split"],
+            title=f"UMAP — backbone: {backbone}",
+            color_discrete_map={"0": "lightgray", "1": "red"},
+            opacity=0.5,
         )
-
+        fig.update_traces(marker=dict(size=4))
+        for tr in fig.data:
+            if tr.name == "1":
+                tr.marker.size = 9
+                tr.marker.opacity = 1.0
+ 
         fig.update_layout(
-            height=900, width=900,
+            height=900,
+            width=900,
             yaxis=dict(scaleanchor="x", scaleratio=1),
-            margin=dict(l=20, r=20, t=50, b=20)
+            margin=dict(l=20, r=20, t=50, b=20),
         )
-
+ 
         selected_points = plotly_events(
             fig,
             click_event=True,
@@ -55,41 +102,32 @@ with left_col:
             override_height=900,
             override_width=900,
         )
-
     else:
-        st.warning("⚠️ No data to display. Please check your CSV file.")
+        st.warning("⚠️ Nessun dato da visualizzare. Controlla il CSV.")
         selected_points = []
-
-# ===== Show image on the right =====
+ 
+# ============================================================
+# SELECTED IMAGE
+# ============================================================
+ 
 with right_col:
     st.subheader("Selected Image")
-
+ 
     if selected_points:
         pt = selected_points[0]
-        curve_number = pt["curveNumber"]
         point_index = pt["pointIndex"]
-
-        # Get the split name corresponding to the curveNumber
-        split_name = unique_splits[curve_number]
-
-        # Filter only that split
-        split_df = df[df["split"] == split_name].reset_index(drop=True)
-
-        # Get the correct row
-        selected_row = split_df.iloc[point_index]
-
-        image_path = selected_row["image_path"]
-        label = selected_row["label"]
-        split = selected_row["split"]
-
-        if os.path.exists(image_path):
-            img = Image.open(image_path)
-            max_size = (1024, 1024)
-            img.thumbnail(max_size, Image.Resampling.LANCZOS)
-            st.image(img, caption=f"{label} ({split})", use_container_width=False)
-        else:
-            st.error(f"❌ Image not found: {image_path}")
-
-'''
-streamlit run streamlit_visualize_embeddings.py
-'''
+        cls = str(pt["curveNumber"])  # "0" = normali, "1" = anomali
+ 
+        subset = df[df["anomaly_label"] == cls].reset_index(drop=True)
+        if 0 <= point_index < len(subset):
+            selected_row = subset.iloc[point_index]
+            image_path = selected_row["image_path"]
+            label = selected_row["label"]
+            split = selected_row["split"]
+ 
+            if isinstance(image_path, str) and os.path.exists(image_path):
+                img = Image.open(image_path)
+                img.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                st.image(img, caption=f"{label} ({split})", use_container_width=False)
+            else:
+                st.info(f"Punto: {label} ({split}) — nessuna RGB disponibile")

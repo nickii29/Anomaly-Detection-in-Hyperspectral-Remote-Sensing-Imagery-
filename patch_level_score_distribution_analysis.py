@@ -179,7 +179,9 @@ def main():
         #"baseline_hyperfree_floga",
         #"floga_semisupervised_hyperfree",
         #"finetuned_copernicus_nuovi_split",
-        "finetuned_copernicus_margin100"
+        #"finetuned_copernicus_margin100",
+        #"flogatest_anysat_baseline",
+        "flogatest_anysat_finetuning"
     ]
 
     # Heterogeneous mixed pairs
@@ -269,7 +271,7 @@ def main():
         # --- Plots ---
         name = dataset.replace("_", " ")
 
-        plot_hist_two(norm_sub, anom_sub, name, os.path.join(args.output_dir, f"{dataset}_hist.png"), x_limit=150)
+        plot_hist_two(norm_sub, anom_sub, name, os.path.join(args.output_dir, f"{dataset}_hist.png"), x_limit=None)
         plot_boxplot_two(norm_sub, anom_sub, name, os.path.join(args.output_dir, f"{dataset}_boxplot.png"))
         plot_cdf_two(norm_sub, anom_sub, name, os.path.join(args.output_dir, f"{dataset}_cdf.png"))
 

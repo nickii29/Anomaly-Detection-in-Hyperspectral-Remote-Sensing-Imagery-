@@ -10,7 +10,8 @@ from streamlit_plotly_events2 import plotly_events
 import torch
 
 # ====== PATHS ======
-csv_path = "../../../data/datasets/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_test_semisupervised.csv"
+#csv_path = "../../../data/datasets/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_test_semisupervised.csv"
+csv_path = "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv"
 patch_csv_path = "../../../data/datasets/PatchCore/results/hyperfree/flogatestsemisupervised/random/0.1_patches.csv"
 mask_root = "../../../data/datasets/FLOGA/FLOGA_GT"
 burn_csv_path = "../../../data/datasets/FLOGA/floga_burn_pixels.csv"
