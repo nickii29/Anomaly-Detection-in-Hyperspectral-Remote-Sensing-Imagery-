@@ -10,33 +10,41 @@ from pathlib import Path
 @dataclass
 class BackboneConfig:
 
-    dataset_type: str = "floga"
+    # Which dataset flow to use ("floga", "activefire_pairs", "activefire",
+    # "hyperseg", "spectralearth", "copernicuspretrain", ...).
+    #   "activefire_pairs" = ActiveFire post/pre pairs read from a FLOGA-style
+    #   split CSV (sample_name, folder, label); keeps the first 8 Landsat bands
+    #   (drops the thermal B10/B11) to match wavelengths_landsat8_no_thermal.
+    dataset_type: str = "activefire_pairs"
 
-    # Single-folder mode (all legacy datasets)
+    # Single-folder mode (all single-source datasets).
     data_dir: Path | None = None
 
     # Multi-folder mode (only for floga)
     data_dirs: list[Path] | None = None
 
-    # Optional: CSV listing which FLOGA samples to process
+    # Optional: CSV listing which samples to process (FLOGA)
     images_csv: Path | None = None
 
     wavelengths_path: Path | None = None
     gsd_meters: float | None = None
 
+    # Optional: keep only the first N bands of each tile (used by
+    # 'activefire_pairs' to drop the 2 thermal bands -> 8 no-thermal bands).
+    keep_first_n_bands: int | None = None
+
     checkpoint_path: Path = field(
         default_factory=lambda: Path(
-            #os.getenv("HYPERFREE_BACKBONE_CKPT", "ckpt/hyperfree_floga_semisupervised_best_fourthrun.pt")     
-            #os.getenv("HYPERFREE_BACKBONE_CKPT", "/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/ckpt_temporal/hyperfree_floga_semisupervised_best.pt")
+            # --- FROZEN HyperFree (no finetuning) -> use the base checkpoint ---
             #os.getenv("HYPERFREE_BACKBONE_CKPT", "ckpt/HyperFree-b.pth")
-            os.getenv("HYPERFREE_BACKBONE_CKPT", "/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/ckpt_nuova_proposta/hyperfree_floga_semisupervised_best.pt")
+            # --- FINETUNED on ActiveFire (variante finetuned, ATTIVA) ---
+            os.getenv("HYPERFREE_BACKBONE_CKPT", "/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/ckpt/hyperfree_activefire_semisupervised_best.pt")
         )
     )
-    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/features")
-    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/baseline_repro_hyperfree")
-    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/baseline_nuova_proposta_hyperfree")
-    output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/finetuned_nuova_proposta_hyperfree")
-    
+
+    # Output (change per experiment)
+    #output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/activefire_frozen")
+    output_dir: Path = Path("/data/datasets/ndepalma/hyperfree/Extracted_Features/activefire_finetuned")
     batch_size: int = 2
     num_workers: int = 0
     pin_memory: bool = False
@@ -46,12 +54,26 @@ class BackboneConfig:
     device: str = "cuda:0"
 
     def __post_init__(self) -> None:
-        # Nota: Ho rimosso i ../../../../ e messo i path diretti /data/datasets/
         dataset_defaults = {
             "activefire": {
                 "data_dir": Path("/data/datasets/ActiveFire/Asia_NoThermal"),
-                "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/HyperFreeBackbone/wavelengths_landsat8_no_thermal.npy"),
+                "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/wavelengths_landsat8_no_thermal.npy"),
                 "gsd_meters": 30.0,
+            },
+            # ---------------------------------------------------------------
+            # ActiveFire post/pre pairs, FLOGA-style split (make_split.py).
+            #   data_dir   = the split root that contains ActiveFire_PRE/ and
+            #                ActiveFire_POST/ (folders of .tif, one per sample)
+            #   images_csv = one of images_{train,val,test}_semisupervised.csv
+            #   keep_first_n_bands = 8 -> drop thermal B10/B11, keep B1-B7,B9
+            #   gsd 30 m (Landsat-8)
+            # ---------------------------------------------------------------
+            "activefire_pairs": {
+                "data_dir": Path("/data/datasets/ndepalma/new_split_activefire"),
+                "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/wavelengths_landsat8_no_thermal.npy"),
+                "gsd_meters": 30.0,
+                "keep_first_n_bands": 8,
+                "images_csv": Path("/data/datasets/ndepalma/new_split_activefire/images_test_semisupervised.csv"),
             },
             "hyperseg": {
                 "data_dir": Path("/data/datasets/HyperSeg/HyperSeg_Full"),
@@ -65,7 +87,6 @@ class BackboneConfig:
                 ],
                 "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/wavelengths_floga.npy"),
                 "gsd_meters": 20.0,
-                #"images_csv": Path("/data/datasets/FLOGA/finetuning data/floga_splits/images_test_semisupervised.csv"),
                 "images_csv": Path("/data/datasets/ndepalma/new_split/images_test_semisupervised.csv"),
             },
         }
@@ -81,13 +102,14 @@ class BackboneConfig:
                 self.data_dirs = [Path(p) for p in self.data_dirs]
             else:
                 self.data_dirs = defaults["data_dirs"]
-            self.data_dir = None 
+            self.data_dir = None
         else:
+            # single-source datasets
             if self.data_dir is None:
                 self.data_dir = defaults["data_dir"]
             else:
                 self.data_dir = Path(self.data_dir)
-            self.data_dirs = None 
+            self.data_dirs = None
 
         if self.wavelengths_path is None:
             self.wavelengths_path = defaults["wavelengths"]
@@ -98,7 +120,12 @@ class BackboneConfig:
             self.gsd_meters = defaults["gsd_meters"]
         else:
             self.gsd_meters = float(self.gsd_meters)
-        
+
+        if self.keep_first_n_bands is None:
+            self.keep_first_n_bands = defaults.get("keep_first_n_bands", None)
+        else:
+            self.keep_first_n_bands = int(self.keep_first_n_bands)
+
         if self.images_csv is None:
             self.images_csv = defaults["images_csv"] if "images_csv" in defaults else None
         elif self.images_csv is not None:

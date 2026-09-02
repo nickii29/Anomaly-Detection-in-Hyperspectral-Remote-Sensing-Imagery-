@@ -9,7 +9,7 @@ from typing import Optional, List
 from utils.spectral_meta import get_spectral_metadata
 
 # Dataset selector
-DATASET = "floga"
+DATASET = "activefire_pairs"
 
 # Default output directory (matches HyperFree style)
 
@@ -37,14 +37,18 @@ class BackboneConfig:
     #checkpoint_path: Path = Path("/data/datasets/ndepalma/ckpt_matteo_repro/copernicus_floga_semisupervised_best.pt")
     #checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt/copernicus_floga_semisupervised_best.pt")
     #checkpoint_path: Path = Path("/data/datasets/Copernicus-FM/ckpt/copernicus_floga_semisupervised_best_fourthrun.pt")
+    # --- FROZEN base Copernicus (variante frozen ActiveFire) ---
     #checkpoint_path: Path = Path("/data/datasets/Copernicus-FM/ckpt/CopernicusFM_ViT_base_varlang_e100.pth")
-    #checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt_nuova_proposta_copernicus/copernicus_floga_semisupervised_best.pt")
-    checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt_matteo_margin100/copernicus_floga_semisupervised_best.pt")
+    # --- FINETUNED su ActiveFire (variante finetuned, ATTIVA) ---
+    checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt/copernicus_activefire_semisupervised_best.pt")
+    #checkpoint_path: Path = Path("/data/datasets/ndepalma/Copernicus-FM/ckpt_matteo_margin100/copernicus_floga_semisupervised_best.pt")
     #output_dir: Path = OUTPUT_DIR
     #output_dir: Path = Path("Extracted_Features/baseline_repro_copernicus")
     #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/baseline_copernicus_nuovi_split")
-    #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_nuovi_split")
-    output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_margin100")
+    #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_margin100")
+    #output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/activefire_frozen_copernicus")
+    # --- FINETUNED ActiveFire (ATTIVA) ---
+    output_dir: Path = Path("/data/datasets/ndepalma/patchcore/features/activefire_finetuned_copernicus")
 
 
     batch_size: int = 4
@@ -66,6 +70,15 @@ _DATASET_DEFAULTS = {
     "activefire": {
         "data_dir": Path("../ActiveFire/Asia_NoThermal"),
         "gsd_meters": 30.0,
+    },
+    # ActiveFire post/pre pairs, FLOGA-style split (make_split.py).
+    #   data_dir   = split root containing ActiveFire_PRE/ and ActiveFire_POST/
+    #   images_csv = one of images_{train,val,test}_semisupervised.csv
+    #   the dataloader keeps the first 8 bands (drops thermal B10/B11).
+    "activefire_pairs": {
+        "data_dir": Path("/data/datasets/ndepalma/new_split_activefire"),
+        "gsd_meters": 30.0,
+        "images_csv": Path("/data/datasets/ndepalma/new_split_activefire/images_test_semisupervised.csv"),
     },
     "hyperseg": {
         "data_dir": Path("../HyperSeg/HyperSeg_Full"),
@@ -130,7 +143,7 @@ def build_config(dataset: str = DATASET) -> BackboneConfig:
         dataset_type=key,
         data_dir=defaults["data_dir"],
         data_dirs=None,
-        images_csv=None,
+        images_csv=defaults.get("images_csv", None),
         gsd_meters=defaults["gsd_meters"],
         wavelengths_path=None,
         bandwidth_path=None,

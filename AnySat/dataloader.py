@@ -24,10 +24,14 @@ from pathlib import Path
 from typing import Dict, List
 import csv
 
+import logging
 import numpy as np
 import torch
 import tifffile
 from torch.utils.data import DataLoader, Dataset as TorchDataset
+
+# silenzia i warning innocui di tifffile sul tag GDAL_NODATA ('0.0')
+logging.getLogger("tifffile").setLevel(logging.ERROR)
 from torch.utils.data.dataloader import default_collate
 from torchvision.transforms.functional import InterpolationMode, resize
 
@@ -45,6 +49,8 @@ class AnySatDataset(TorchDataset):
         # --- discover file list ---------------------------------------------
         if self.dataset_type == "floga":
             self.image_paths: List[Path] = self._gather_floga_paths()
+        elif self.dataset_type == "activefire_pairs":
+            self.image_paths = self._gather_activefire_paths()
         elif self.dataset_type in ("flogapre", "flogapost"):
             if config.data_dir is None:
                 raise ValueError(f"data_dir required for {self.dataset_type}")
@@ -119,6 +125,37 @@ class AnySatDataset(TorchDataset):
                 raise FileNotFoundError(f"FLOGA directory not found: {d}")
             all_paths.extend(sorted(d.glob("*.pt")))
         return sorted(all_paths)
+
+    def _gather_activefire_paths(self) -> List[Path]:
+        """Collect ActiveFire .tif files from the FLOGA-style split CSV.
+
+        path = data_dir / folder / f"{sample_name}.tif"
+        (folder = ActiveFire_PRE / ActiveFire_POST)
+        """
+        cfg = self.config
+        if cfg.images_csv is None:
+            raise ValueError("activefire_pairs requires config.images_csv")
+        base_root = Path(cfg.data_dir)
+        csv_path = Path(cfg.images_csv)
+        if not csv_path.is_file():
+            raise FileNotFoundError(f"ActiveFire CSV not found: {csv_path}")
+        print(f"[INFO] Loading ActiveFire file list from CSV: {csv_path}")
+        paths: List[Path] = []
+        with csv_path.open("r", newline="") as f:
+            reader = csv.DictReader(f)
+            expected = {"sample_name", "folder", "label"}
+            if not expected.issubset(reader.fieldnames or []):
+                raise ValueError(
+                    f"CSV must contain columns {sorted(expected)}, "
+                    f"found {reader.fieldnames}"
+                )
+            for row in reader:
+                p = base_root / row["folder"] / f"{row['sample_name']}.tif"
+                if not p.is_file():
+                    print(f"[WARN] Missing on disk: {p}")
+                    continue
+                paths.append(p)
+        return sorted(paths)
 
     # ------------------------------------------------------------------------
     # Core dataset interface

@@ -6,10 +6,14 @@ from pathlib import Path
 from typing import Dict, List
 import csv
 
+import logging
 import numpy as np
 import torch
 import tifffile
 from torch.utils.data import DataLoader, Dataset as TorchDataset
+
+# silenzia i warning innocui di tifffile sul tag GDAL_NODATA ('0.0')
+logging.getLogger("tifffile").setLevel(logging.ERROR)
 from torchvision.transforms.functional import InterpolationMode, resize
 from torch.utils.data.dataloader import default_collate
 
@@ -24,7 +28,7 @@ class Dataset(TorchDataset):
         self.config = config
         self.dataset_type = config.dataset_type.lower()
 
-        if self.dataset_type == "floga":
+        if self.dataset_type in ("floga", "activefire_pairs"):
             self.root_dir = None
         else:
             self.root_dir = Path(config.data_dir)
@@ -90,6 +94,37 @@ class Dataset(TorchDataset):
                     all_paths.extend(sorted(d.glob("*.pt")))
                 self.image_paths = sorted(all_paths)
 
+        elif self.dataset_type == "activefire_pairs":
+            # ActiveFire post/pre pairs: FLOGA-style split CSV, .tif files
+            #   path = data_dir / folder / f"{sample_name}.tif"
+            if config.images_csv is None:
+                raise ValueError("dataset_type='activefire_pairs' requires config.images_csv")
+            base_root = Path(config.data_dir)
+            csv_path = Path(config.images_csv)
+            if not csv_path.is_file():
+                raise FileNotFoundError(f"ActiveFire CSV not found: {csv_path}")
+            print(f"[INFO] dataset_type='activefire_pairs', base={base_root}, csv={csv_path}")
+            image_paths: List[Path] = []
+            with csv_path.open("r", newline="") as f:
+                reader = csv.DictReader(f)
+                expected = {"sample_name", "folder", "label"}
+                if not expected.issubset(reader.fieldnames or []):
+                    raise ValueError(
+                        f"CSV {csv_path} must contain columns {sorted(expected)}, "
+                        f"found {reader.fieldnames}"
+                    )
+                for row in reader:
+                    path = base_root / row["folder"] / f"{row['sample_name']}.tif"
+                    if not path.is_file():
+                        print(f"[WARN] File listed in CSV not found on disk: {path}")
+                        continue
+                    image_paths.append(path)
+            self.image_paths = sorted(image_paths)
+            if not self.image_paths:
+                raise FileNotFoundError(
+                    f"No valid .tif files found from CSV {csv_path} under base {base_root}"
+                )
+
         if not self.image_paths:
             raise FileNotFoundError(
                 f"No image files discovered for dataset '{config.dataset_type}'"
@@ -147,6 +182,9 @@ class Dataset(TorchDataset):
             elif array.ndim == 3 and array.shape[0] < array.shape[2]:
                 array = np.moveaxis(array, 0, -1)
             tensor = torch.from_numpy(array).permute(2, 0, 1)
+            if self.dataset_type == "activefire_pairs":
+                # keep first 8 bands (drop thermal B10/B11 -> 8 no-thermal bands)
+                tensor = tensor[:8]
 
         original_shape = torch.tensor(tensor.shape[-2:], dtype=torch.int)
 
@@ -202,6 +240,8 @@ def create_dataloader(config: BackboneConfig) -> DataLoader:
         source_info = f"FLOGA dirs={config.data_dirs}"
         if config.images_csv is not None:
             source_info += f", csv={config.images_csv}"
+    elif config.dataset_type.lower() == "activefire_pairs":
+        source_info = f"ActiveFire base={config.data_dir}, csv={config.images_csv}"
     else:
         source_info = str(config.data_dir)
 

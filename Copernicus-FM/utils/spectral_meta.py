@@ -11,6 +11,12 @@ SPECTRAL_DATABASE = {
         "wavelengths": [443, 482.5, 562.5, 655, 865, 1610, 2200, 1375],
         "bandwidths": [16, 60, 57, 27, 28, 95, 187, 21],
     },
+    # ActiveFire post/pre pairs (FLOGA-style split): same 8 no-thermal Landsat
+    # bands as "activefire" (thermal B10/B11 dropped at load time).
+    "activefire_pairs": {
+        "wavelengths": [443, 482.5, 562.5, 655, 865, 1610, 2200, 1375],
+        "bandwidths": [16, 60, 57, 27, 28, 95, 187, 21],
+    },
     "spectralearth": {
         # Placeholder broad coverage (13 bands similar to Sentinel-2)
         "wavelengths": [443, 492, 560, 665, 704, 740, 783, 832, 864, 945, 1375, 1610, 2190],

@@ -60,7 +60,7 @@ from norm_stats import get_s2_norm_stats
 #  IMPORT PATCHCORE MODULES
 #  (robust search, avoid utils conflicts) — UNCHANGED from Copernicus
 # ============================
-from importlib.machinery import SourceFileLoader
+'''from importlib.machinery import SourceFileLoader
 import sys
 
 
@@ -105,7 +105,7 @@ else:
 PATCHCORE_SAMPLING_RATIO = 0.1
 PATCHCORE_CORESET_METHOD = "random"
 
-
+'''
 # =============================================================================
 #  (1) DATASET — CHANGED: produces AnySat dict instead of Copernicus dict
 # =============================================================================
@@ -263,6 +263,10 @@ def parse_args() -> argparse.Namespace:
                         help="Weight for anomaly margin loss.")
     parser.add_argument("--anom-margin", type=float, default=1.0,
                         help="Margin for anomaly distance to center: d_anom >= margin.")
+    parser.add_argument("--tau", type=float, default=0.99, help="PCA explained variance")
+    parser.add_argument("--rho", type=float, default=0.05, help="TVaR percentage")
+
+
 
     parser.add_argument("--amp", action="store_true", default=True)
     parser.add_argument("--no-amp", dest="amp", action="store_false")
@@ -790,6 +794,7 @@ def best_f1_threshold(scores: np.ndarray, labels: np.ndarray) -> Tuple[float, fl
 # =============================================================================
 #  PATCHCORE EVALUATION — forward call CHANGED (uses 'dense'), logic UNCHANGED
 # =============================================================================
+'''
 @torch.no_grad()
 def evaluate_patchcore(
     encoder: torch.nn.Module,
@@ -888,7 +893,90 @@ def evaluate_patchcore(
         "recall": recall,
         "confusion_matrix": [[tn, fp], [fn, tp]],
     }
+'''
+# =============================================================================
+#  SUBSPACE AD EVALUATION (Replaces PatchCore)
+# =============================================================================
+@torch.no_grad()
+def evaluate_subspacead(
+    encoder: torch.nn.Module, loader: DataLoader, device: torch.device,
+    use_amp: bool, patch_size_m: int, tau: float = 0.99, rho: float = 0.05,
+) -> Dict[str, float | List[List[int]]]:
+    encoder.eval()
+    pre_tensors, post_tensors, post_labels = [], [], []
+    sum_x, n_patches, C_dim = None, 0, None
 
+    with tqdm(loader, desc="SubspaceAD (Val)", unit="batch", leave=False) as pbar:
+        for batch in pbar:
+            batch_dev = _build_batch_dev(batch, device)
+            labels = batch["label"].cpu().numpy()
+            paths = batch["path"]
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                feats = anysat_forward_patch(encoder, batch_dev, patch_size_m)
+            
+            feats = feats.detach().cpu()
+            B, C, H, W = feats.shape
+            if C_dim is None: C_dim = C
+
+            for i in range(B):
+                img_name = Path(paths[i]).name
+                lbl = int(labels[i])
+                t_flat = feats[i].view(C, -1).T
+                
+                if "_pre" in img_name:
+                    pre_tensors.append(t_flat)
+                    if sum_x is None: sum_x = torch.zeros(C, dtype=torch.float64)
+                    sum_x += t_flat.sum(dim=0).double()
+                    n_patches += t_flat.shape[0]
+                elif "_post" in img_name:
+                    post_tensors.append(t_flat)
+                    post_labels.append(lbl)
+
+    if n_patches == 0: return {"auroc": float("nan"), "best_f1": 0.0, "accuracy": 0.0, "precision": 0.0, "recall": 0.0, "confusion_matrix": [[0,0],[0,0]]}
+
+    mu = (sum_x / n_patches).float().to(device)
+    cov = torch.zeros((C_dim, C_dim), device=device, dtype=torch.float64)
+    for t_flat in pre_tensors:
+        x_centered = t_flat.to(device) - mu
+        cov += (x_centered.T.double() @ x_centered.double())
+    cov = (cov / (n_patches - 1)).float()
+
+    L, V = torch.linalg.eigh(cov)
+    L, idx = torch.sort(L, descending=True)
+    V = V[:, idx]
+    explained_variance = torch.cumsum(L, dim=0) / torch.sum(L)
+    r = torch.searchsorted(explained_variance, tau).item() + 1
+    C_pca = V[:, :r]
+    print(f"[SubspaceAD] PCA Val: Trattenute {r}/{C_dim} componenti.")
+
+    image_scores = []
+    for t_flat in post_tensors:
+        x_centered = t_flat.to(device) - mu
+        x_proj = x_centered @ C_pca @ C_pca.T
+        res = torch.norm(x_centered - x_proj, p=2, dim=1) ** 2
+        res_sorted, _ = torch.sort(res, descending=True)
+        img_score = res_sorted[:max(1, int(len(res_sorted) * rho))].mean().item()
+        image_scores.append(img_score)
+
+    scores_np = np.asarray(image_scores, dtype=np.float32)
+    labels_np = np.asarray(post_labels, dtype=np.int64)
+    auroc = compute_auroc(scores_np, labels_np)
+    best_thresh, best_f1 = best_f1_threshold(scores_np, labels_np)
+
+    preds = scores_np >= best_thresh
+    tp = int(((preds == 1) & (labels_np == 1)).sum())
+    tn = int(((preds == 0) & (labels_np == 0)).sum())
+    fp = int(((preds == 1) & (labels_np == 0)).sum())
+    fn = int(((preds == 0) & (labels_np == 1)).sum())
+
+    return {
+        "auroc": auroc, "best_f1": best_f1, "best_thresh": float(best_thresh),
+        "accuracy": (tp + tn) / max(len(labels_np), 1),
+        "precision": tp / (tp + fp) if (tp + fp) > 0 else 0.0,
+        "recall": tp / (tp + fn) if (tp + fn) > 0 else 0.0,
+        "confusion_matrix": [[tn, fp], [fn, tp]],
+    }
 
 # =============================================================================
 #  ORCHESTRATION — model construction CHANGED (torch.hub), flow UNCHANGED
@@ -969,8 +1057,9 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     print(f"[INFO] Trainable params: {sum(p.numel() for p in trainable_params)}")
     print(f"[INFO] Device: {device} | patch_size_m={patch_size_m} | img_size={img_size}")
     print(f"[INFO] Unfreeze mode: {args.unfreeze}")
-    print(f"[INFO] PatchCore: sampling_ratio={PATCHCORE_SAMPLING_RATIO}, "
-          f"coreset='{PATCHCORE_CORESET_METHOD}'")
+    '''print(f"[INFO] PatchCore: sampling_ratio={PATCHCORE_SAMPLING_RATIO}, "
+          f"coreset='{PATCHCORE_CORESET_METHOD}'")'''
+    print(f"[INFO] SubspaceAD Val: tau={args.tau}, rho={args.rho}")
 
     log_first_batch_shapes(full_train_loader, student, device, use_amp, patch_size_m)
 
@@ -1019,7 +1108,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     # ---- TEACHER BASELINE (PatchCore on VAL, frozen backbone) ----
     # Gives the frozen-vs-finetuned reference point in the same run.
     # Skip with --no-teacher-baseline if you only care about the student.
-    if not args.no_teacher_baseline:
+    '''if not args.no_teacher_baseline:
         teacher_metrics = evaluate_patchcore(
             encoder=teacher, loader=val_loader, device=device,
             use_amp=use_amp, patch_size_m=patch_size_m,
@@ -1035,6 +1124,26 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         )
         print(f"[TEACHER BASELINE - PatchCore] Confusion matrix: "
               f"{teacher_metrics['confusion_matrix']}")
+
+    # Free teacher GPU memory (cache already computed)
+    teacher.to("cpu")
+    if device.type == "cuda":
+        torch.cuda.empty_cache()'''
+    # ---- TEACHER BASELINE (SubspaceAD on VAL, frozen backbone) ----
+    # Gives the frozen-vs-finetuned reference point in the same run.
+    # Skip with --no-teacher-baseline if you only care about the student.
+    if not args.no_teacher_baseline:
+        teacher_metrics = evaluate_subspacead(
+            encoder=teacher, loader=val_loader, device=device,
+            use_amp=use_amp, patch_size_m=patch_size_m,
+            tau=args.tau, rho=args.rho,
+        )
+        print(
+            "[TEACHER BASELINE - SubspaceAD] "
+            f"auroc={teacher_metrics['auroc']:.4f} "
+            f"best_f1={teacher_metrics['best_f1']:.4f} "
+            f"acc={teacher_metrics['accuracy']:.4f}"
+        )
 
     # Free teacher GPU memory (cache already computed)
     teacher.to("cpu")
@@ -1065,10 +1174,15 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
             margin_only=margin_only,
         )
 
-        metrics = evaluate_patchcore(
+        '''metrics = evaluate_patchcore(
             encoder=student, loader=val_loader, device=device,
             use_amp=use_amp, patch_size_m=patch_size_m,
             output_modality=args.output_modality,
+        )'''
+        metrics = evaluate_subspacead(
+            encoder=student, loader=val_loader, device=device,
+            use_amp=use_amp, patch_size_m=patch_size_m,
+            tau=args.tau, rho=args.rho,
         )
 
         auroc = metrics["auroc"]
@@ -1085,7 +1199,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
 
         print(
             f"[Epoch {epoch + 1}/{args.epochs}] loss={loss:.6f} "
-            f"PatchCore_auroc={metrics['auroc']:.4f} best_f1={metrics['best_f1']:.4f} "
+            f"SubspaceAD_auroc={metrics['auroc']:.4f} best_f1={metrics['best_f1']:.4f} "
             f"acc={metrics['accuracy']:.4f} prec={metrics['precision']:.4f} "
             f"recall={metrics['recall']:.4f}"
         )

@@ -14,18 +14,42 @@ from sklearn.preprocessing import StandardScaler
 BACKBONE_CONFIGS = [
     {
         "name": "anysat",
-        "features_folder": "/home/ndepalma/anysat_features/patch",
-        "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv",
+        "variants": {
+            "frozen": {
+                "features_folder": "/home/ndepalma/anysat_feature_frozen/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/home/ndepalma/anysat_features/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv",
+            },
+        },
     },
     {
         "name": "hyperfree",
-        "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/finetuned_nuova_proposta_hyperfree",
-        "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_finetuned.csv",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/baseline_nuova_proposta_hyperfree",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/finetuned_nuova_proposta_hyperfree",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_finetuned.csv",
+            },
+        },
     },
     {
         "name": "copernicus",
-        "features_folder": "/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_margin100",
-        "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_finetuned.csv",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/baseline_copernicus_nuovi_split",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/finetuned_copernicus_margin100",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_finetuned.csv",
+            },
+        },
     },
 ]
  
@@ -153,12 +177,13 @@ def run_umap_pipeline(backbone_name, features_folder, output_csv, labels_csv, rg
  
 if __name__ == "__main__":
     for cfg in BACKBONE_CONFIGS:
-        run_umap_pipeline(
-            backbone_name=cfg["name"],
-            features_folder=cfg["features_folder"],
-            output_csv=cfg["output_csv"],
-            labels_csv=LABELS_CSV,
-            rgb_root=RGB_ROOT,
-        )
- 
-    print("\n🎉 All backbones processed.")
+        for variant_name, variant_cfg in cfg["variants"].items():
+            run_umap_pipeline(
+                backbone_name=f"{cfg['name']} [{variant_name}]",
+                features_folder=variant_cfg["features_folder"],
+                output_csv=variant_cfg["output_csv"],
+                labels_csv=LABELS_CSV,
+                rgb_root=RGB_ROOT,
+            )
+
+    print("\n🎉 All backbones (frozen + finetuned) processed.")

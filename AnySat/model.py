@@ -97,6 +97,8 @@ class AnySatBackbone(nn.Module):
             force_reload=False,
         )
 
+        self.anysat = anysat
+
         # If a local checkpoint was provided, load it manually on top
         if config.local_ckpt is not None:
             ckpt_path = Path(config.local_ckpt)
@@ -105,15 +107,25 @@ class AnySatBackbone(nn.Module):
                     f"Local AnySat checkpoint not found: {ckpt_path}"
                 )
             state = torch.load(ckpt_path, map_location="cpu")
-            if isinstance(state, dict) and "state_dict" in state:
-                state = state["state_dict"]
-            missing, unexpected = anysat.model.load_state_dict(state, strict=False)
-            print(
-                f"[INFO] Loaded local checkpoint {ckpt_path} "
-                f"(missing={len(missing)}, unexpected={len(unexpected)})"
-            )
+            if isinstance(state, dict) and "backbone_state_dict" in state:
+                # Checkpoint FINETUNATO: e' lo state_dict dell'intero wrapper
+                # (chiavi tipo 'anysat.model....'), quindi si carica su self.
+                sd = state["backbone_state_dict"]
+                missing, unexpected = self.load_state_dict(sd, strict=False)
+                print(
+                    f"[INFO] Loaded FINETUNED checkpoint {ckpt_path} into wrapper "
+                    f"(missing={len(missing)}, unexpected={len(unexpected)})"
+                )
+            else:
+                # Checkpoint base/pretrained: state_dict del modello interno
+                if isinstance(state, dict) and "state_dict" in state:
+                    state = state["state_dict"]
+                missing, unexpected = self.anysat.model.load_state_dict(state, strict=False)
+                print(
+                    f"[INFO] Loaded local checkpoint {ckpt_path} into anysat.model "
+                    f"(missing={len(missing)}, unexpected={len(unexpected)})"
+                )
 
-        self.anysat = anysat
         self.eval()
         for p in self.parameters():
             p.requires_grad = False  # frozen by default; turn on for fine-tune
