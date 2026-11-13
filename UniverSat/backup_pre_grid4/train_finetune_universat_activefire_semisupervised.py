@@ -191,6 +191,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-root", type=str, default=str(default_data_root))
     parser.add_argument("--splits-root", type=str, default=str(default_splits_root))
+    parser.add_argument("--dataset-preset", type=str, default="activefire_pairs",
+                        choices=["activefire_pairs", "activefire_baby_pairs"],
+                        help="Preset di config.py (bande, lunghezze d'onda, "
+                             "pixel_scale, geometria). Default = comportamento "
+                             "originale (ActiveFire 8 bande). Per ActiveFire_baby "
+                             "usare 'activefire_baby_pairs' insieme a --data-root/"
+                             "--splits-root .../new_split_activefire_baby.")
 
     parser.add_argument("--train-csv", type=str, default="images_train_semisupervised.csv")
     parser.add_argument("--val-csv", type=str, default="images_val_semisupervised.csv")
@@ -262,10 +269,14 @@ def parse_args() -> argparse.Namespace:
                         help="Skip the frozen-teacher SubspaceAD baseline "
                              "computed once before training.")
 
-    # ===== CACHE OPTIONS (UNCHANGED) =====
-    parser.add_argument("--teacher-cache-path", type=str,
-                        default=str(base_dir / "ckpt/activefire_teacher_cache_universat.pt"),
-                        help="Path to save/load teacher embeddings + center.")
+    # ===== CACHE OPTIONS =====
+    # default=None: se non passato, run_training() lo deriva da --dataset-preset
+    # (es. ckpt/activefire_baby_pairs_teacher_cache_universat.pt), cosi' la cache
+    # di un preset non viene mai riusata per sbaglio con l'altro. Per il preset
+    # originale il nome resta quello di prima (activefire_teacher_cache_universat.pt).
+    parser.add_argument("--teacher-cache-path", type=str, default=None,
+                        help="Path to save/load teacher embeddings + center. "
+                             "Default: derivato da --dataset-preset.")
     parser.add_argument("--load-teacher-cache", action="store_true")
     parser.add_argument("--save-teacher-cache", action="store_true")
 
@@ -879,7 +890,12 @@ def evaluate_subspacead(
         cov += (x_centered.T.double() @ x_centered.double())
     cov = (cov / (n_patches - 1)).float()
 
-    L, V = torch.linalg.eigh(cov)
+    # Run on CPU: cov is tiny (embed_dim x embed_dim); this avoids a
+    # cusolverDnCreate() GPU handle allocation that can fail with
+    # CUSOLVER_STATUS_INTERNAL_ERROR when GPU memory is under heavy
+    # pressure from the training run.
+    L, V = torch.linalg.eigh(cov.cpu())
+    L, V = L.to(device), V.to(device)
     L, idx = torch.sort(L, descending=True)
     V = V[:, idx]
     explained_variance = torch.cumsum(L, dim=0) / torch.sum(L)
@@ -932,7 +948,14 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     # config used by the frozen extraction (main.py): real wavelengths_um,
     # real input_res_m (GSD-corrected), pixel_scale, patch_size_m, output_grid.
     # This keeps fine-tuning input identical in convention to the fixed baseline.
-    config = build_config("activefire_pairs")
+    config = build_config(args.dataset_preset)
+    print(f"[INFO] dataset_preset='{args.dataset_preset}' -> "
+          f"n_input_bands={config.n_input_bands}, "
+          f"wavelengths_um={config.wavelengths_um}, "
+          f"pixel_scale={config.pixel_scale}, input_res_m={config.input_res_m}")
+    if config.checkpoint_path is not None:
+        print(f"[WARN] config.checkpoint_path = {config.checkpoint_path} -- teacher e "
+              f"student NON partirebbero dai pesi pretrained. Deve essere None.")
     if args.img_size is not None:
         config.img_size = args.img_size
     if args.patch_size_m is not None:
@@ -1002,7 +1025,16 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     log_first_batch_shapes(full_train_loader, student, device, use_amp, config)
 
     # ---- Teacher cache + center ----
-    cache_path = Path(args.teacher_cache_path)
+    if args.teacher_cache_path is not None:
+        cache_path = Path(args.teacher_cache_path)
+    else:
+        base_dir = Path(__file__).resolve().parent
+        if args.dataset_preset == "activefire_pairs":
+            # nome invariato rispetto a prima, per poter riusare cache gia' salvate
+            cache_path = base_dir / "ckpt/activefire_teacher_cache_universat.pt"
+        else:
+            cache_path = base_dir / f"ckpt/{args.dataset_preset}_teacher_cache_universat.pt"
+    print(f"[INFO] teacher_cache_path = {cache_path}")
     if args.load_teacher_cache and cache_path.exists():
         print(f"[INFO] Loading teacher cache from {cache_path}")
         data = torch.load(cache_path, map_location="cpu")
@@ -1073,6 +1105,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     out_dir = Path(args.out_ckpt_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     best_path = out_dir / "universat_activefire_semisupervised_best.pt"
+    last_path = out_dir / "universat_activefire_semisupervised_last.pt"
 
     for epoch in tqdm(range(args.epochs), desc="Epochs"):
         loss = train_one_epoch(
@@ -1085,11 +1118,30 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
             margin_only=margin_only, grad_accum_steps=args.grad_accum_steps,
         )
 
-        metrics = evaluate_subspacead(
-            encoder=student, loader=val_loader, device=device,
-            use_amp=use_amp, cfg=config,
-            tau=args.tau, rho=args.rho,
+        # Save immediately after training, BEFORE eval -- so a crash in
+        # evaluate_subspacead (e.g. a transient CUSOLVER error) never loses
+        # a full epoch's training. Overwritten every epoch.
+        torch.save(
+            {
+                "backbone_state_dict": student.state_dict(),
+                "center": center.detach().cpu(),
+                "args": vars(args),
+                "epoch": epoch,
+            },
+            last_path,
         )
+        print(f"[INFO] Epoch {epoch + 1} training weights saved to {last_path}")
+
+        try:
+            metrics = evaluate_subspacead(
+                encoder=student, loader=val_loader, device=device,
+                use_amp=use_amp, cfg=config,
+                tau=args.tau, rho=args.rho,
+            )
+        except Exception as e:
+            print(f"[WARN] evaluate_subspacead failed at epoch {epoch + 1}: {e!r}")
+            print(f"[WARN] Training weights are safe in {last_path}; continuing to next epoch.")
+            continue
 
         auroc = metrics["auroc"]
         if not math.isnan(auroc) and auroc > best_auroc:

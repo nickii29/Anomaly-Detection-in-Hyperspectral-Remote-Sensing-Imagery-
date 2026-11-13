@@ -20,7 +20,9 @@ Il match e':   image_name  ==  <label>.pt   (es. floga_00123_post.pt)
 """
 
 import os
+import sys
 from io import BytesIO
+from pathlib import Path
 
 import torch
 import numpy as np
@@ -33,56 +35,177 @@ import matplotlib.pyplot as plt
 from PIL import Image
 from streamlit_plotly_events2 import plotly_events
 
+# Riusa DIRETTAMENTE (stesso file, stesso codice, non una riscrittura) la
+# funzione di upsampling di patchcore_localization_figures.py, cosi' la
+# heatmap e' numericamente identica a quella dello script di riferimento.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from patchcore_localization_figures import (  # noqa: E402
+    upsample_scoremap, load_activefire_mask, load_activefire_baby_mask,
+)
+# ActiveFire_baby usa maschere .bin (via manifest.csv), NON i .tif multi-
+# annotatore del vecchio ActiveFire: riusa load_manifest da pixel_level_metrics.py
+# (stessa fonte usata per le metriche pixel-level gia' calcolate).
+from pixel_level_metrics import load_manifest  # noqa: E402
+
 # ============================================================
 # CONFIG
 # ============================================================
 
+# Tutto e' annidato per DATASET ("floga" / "activefire"): stessi 4 backbone,
+# ma UniverSat su ActiveFire ha per ora SOLO "frozen" (il finetuning sono
+# ancora esperimenti in corso, non pronti).
 UMAP_CSVS = {
-    "anysat": {
-        "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_frozen.csv",
-        "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv",
+    "floga": {
+        "anysat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_floga_finetuned.csv",
+        },
+        "hyperfree": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_finetuned.csv",
+        },
+        "copernicus": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_finetuned.csv",
+        },
+        "universat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_floga_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_floga_finetuned.csv",
+        },
     },
-    "hyperfree": {
-        "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_frozen.csv",
-        "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_floga_finetuned.csv",
+    "activefire": {
+        "anysat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_finetuned.csv",
+        },
+        "hyperfree": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_finetuned.csv",
+        },
+        "copernicus": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_finetuned.csv",
+        },
+        "universat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_finetuned.csv",
+        },
     },
-    "copernicus": {
-        "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_frozen.csv",
-        "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_floga_finetuned.csv",
+    # ActiveFire_baby: hyperfree e copernicus hanno frozen+finetuned; UniverSat
+    # per ora solo "frozen" (l'unico pronto su questo dataset). Niente AnySat
+    # per ora (non richiesto). Generati da generate_umap_frozen.py --dataset activefire_baby.
+    "activefire_baby": {
+        "anysat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_baby_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_baby_finetuned.csv",
+        },
+        "hyperfree": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_baby_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_baby_finetuned.csv",
+        },
+        "copernicus": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_baby_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_baby_finetuned.csv",
+        },
+        "universat": {
+            "frozen":    "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_baby_frozen.csv",
+            "finetuned": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_baby_finetuned.csv",
+        },
     },
 }
 
 # --- CSV PatchCore con i punteggi per-patch (i file *_patches.csv dentro random/)
-#     UNO per backbone/variante. Metti None se non disponibile.
-#     Nota: copernicus frozen e hyperfree finetuned: verifica il path se la
-#     heatmap non appare (ci sono piu' cartelle risultati simili).
+#     UNO per dataset/backbone/variante. Metti None se non disponibile.
+#     Nota: copernicus frozen e hyperfree finetuned (floga): verifica il path
+#     se la heatmap non appare (ci sono piu' cartelle risultati simili).
 PATCH_CSVS = {
-    "anysat": {
-        "frozen":    "/home/ndepalma/anysat_results/flogatest_anysat_baseline/random/0.1_patches.csv",
-        "finetuned": "/home/ndepalma/anysat_results/flogatest_anysat_finetuning/random/0.1_patches.csv",
+    "floga": {
+        "anysat": {
+            "frozen":    "/home/ndepalma/anysat_results/flogatest_anysat_baseline/random/0.1_patches.csv",
+            "finetuned": "/home/ndepalma/anysat_results/flogatest_anysat_finetuning/random/0.1_patches.csv",
+        },
+        "hyperfree": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/hyperfree/baseline_hyperfree_floga/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/hyperfree/PatchCore/results/floga_semisupervised_hyperfree/random/0.1_patches.csv",
+        },
+        "copernicus": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/copernicusfm/baseline_copernicus_floga/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/finetuned_copernicus_margin100/random/0.1_patches.csv",
+        },
+        "universat": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/universat_frozen/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/universat_finetuned/random/0.1_patches.csv",
+        },
     },
-    "hyperfree": {
-        "frozen":    "/data/datasets/ndepalma/patchcore/results/hyperfree/baseline_hyperfree_floga/random/0.1_patches.csv",
-        "finetuned": "/data/datasets/ndepalma/hyperfree/PatchCore/results/floga_semisupervised_hyperfree/random/0.1_patches.csv",
+    "activefire": {
+        "anysat": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/activefire_frozen_anysat/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_finetuned_anysat/random/0.1_patches.csv",
+        },
+        "hyperfree": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/activefire_frozen/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_finetuned/random/0.1_patches.csv",
+        },
+        "copernicus": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/activefire_frozen_copernicus/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_finetuned_copernicus/random/0.1_patches.csv",
+        },
+        "universat": {
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/activefire_frozen_universat/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_finetuned_universat_sep13/random/0.1_patches.csv",
+        },
     },
-    "copernicus": {
-        "frozen":    "/data/datasets/ndepalma/patchcore/results/copernicusfm/baseline_copernicus_floga/random/0.1_patches.csv",
-        "finetuned": "/data/datasets/ndepalma/patchcore/results/finetuned_copernicus_margin100/random/0.1_patches.csv",
+    "activefire_baby": {
+        "anysat": {
+            # nuovo backbone su questo dataset: entrambi generati direttamente col fix layout .bin (hwc).
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/anysat_baby_frozen_hwc/activefire_baby_anysat_frozen_hwc/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_baby_finetuned_anysat_l8_256_hwc/random/0.1_patches.csv",
+        },
+        "hyperfree": {
+            # frozen rigenerato dopo fix layout .bin (hwc); vecchio path "activefire_baby_frozen_hyperfree" obsoleto.
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/hyperfree_baby_frozen_hwc/activefire_baby_hyperfree_frozen_hwc/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_baby_finetuned_hyperfree/random/0.1_patches.csv",
+        },
+        "copernicus": {
+            # frozen rigenerato dopo fix layout .bin (hwc); vecchio path "activefire_baby_frozen_copernicus" obsoleto.
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/copernicus_baby_frozen_hwc/activefire_baby_copernicus_frozen_hwc/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_baby_finetuned_copernicus/random/0.1_patches.csv",
+        },
+        "universat": {
+            # entrambe rigenerate dopo fix layout .bin (hwc); vecchi path "activefire_baby_frozen_universat"
+            # e "activefire_baby_universat_finetuned" obsoleti.
+            "frozen":    "/data/datasets/ndepalma/patchcore/results/universat_baby_frozen_hwc/activefire_baby_universat_frozen_hwc/random/0.1_patches.csv",
+            "finetuned": "/data/datasets/ndepalma/patchcore/results/activefire_baby_finetuned_universat_hwc/random/0.1_patches.csv",
+        },
     },
 }
-HEATMAP_CMAP = "hot"     # prova anche "inferno", "jet", "turbo"
+HEATMAP_CMAP = "inferno"  # stessa colormap di patchcore_localization_figures.py
 
-PER_SAMPLE_CSV = "/data/datasets/ndepalma/per_sample_comparison.csv"
-RGB_DIR        = "/data/datasets/ndepalma/EmbeddingProjector/RGB_floga"
-MASK_ROOT      = "/data/datasets/FLOGA/FLOGA_GT"
-
-CATEGORY_COLORS = {
-    "facile_tutti":  "#2196F3",
-    "solo_anysat":   "#4CAF50",
-    "anysat_manca":  "#F44336",
-    "mista":         "#FF9800",
-    "nessuno_becca": "#9C27B0",
+RGB_DIRS = {
+    "floga":            "/data/datasets/ndepalma/EmbeddingProjector/RGB_floga",
+    "activefire":       "/data/datasets/ndepalma/EmbeddingProjector/RGB_activefire",
+    "activefire_baby":  "/data/datasets/ndepalma/EmbeddingProjector/RGB_activefire_baby",
 }
+MASK_ROOT = "/data/datasets/FLOGA/FLOGA_GT"  # solo FLOGA; ActiveFire usa load_activefire_mask
+
+# ActiveFire_baby: maschere .bin (256x256 float32) indicizzate da manifest.csv,
+# NON i .tif multi-annotatore del vecchio ActiveFire (vedi get_mask()).
+MANIFEST_CSV_ACTIVEFIRE_BABY = "/data/datasets/ActiveFire_baby/manifest.csv"
+DATASET_ROOT_ACTIVEFIRE_BABY = "/data/datasets/ActiveFire_baby"
+
+DATASET_LABELS = {"floga": "FLOGA", "activefire": "ActiveFire", "activefire_baby": "ActiveFire_baby"}
+
+# Colori per la visualizzazione "memory bank" (richiesta dalle prof): i PRE
+# sono il riferimento "normale" usato da PatchCore per costruire la memory
+# bank, quindi vanno mostrati come una nuvola di sfondo grigia/leggera; i
+# POST normali e anomali restano blu/rosso come nello schema precedente.
+GROUP_COLORS = {
+    "Memory Bank (PRE)":  "#9E9E9E",
+    "Normale (POST)":     "#2196F3",
+    "Anomalo (POST)":     "#F44336",
+    "POST (sconosciuto)": "#9C27B0",
+}
+GROUP_ORDER = ["Memory Bank (PRE)", "Normale (POST)", "POST (sconosciuto)", "Anomalo (POST)"]
 
 # ============================================================
 # PAGE SETUP
@@ -90,25 +213,18 @@ CATEGORY_COLORS = {
 
 st.set_page_config(layout="wide", page_title="FLOGA UMAP Explorer")
 st.title("FLOGA — UMAP Feature Space Explorer")
-st.caption("Analisi comparativa dei backbone AnySat, Hyperfree e Copernicus-FM")
+st.caption("Analisi comparativa dei backbone AnySat, Hyperfree, Copernicus-FM e UniverSat — dataset FLOGA, ActiveFire e ActiveFire_baby")
 
 # ============================================================
 # LOAD DATA (cached)
 # ============================================================
 
 @st.cache_data(show_spinner="Caricamento UMAP embeddings...")
-def load_umap(backbone, variant):
-    path = UMAP_CSVS[backbone][variant]
-    if not os.path.exists(path):
+def load_umap(dataset, backbone, variant):
+    path = (UMAP_CSVS.get(dataset, {}).get(backbone, {}) or {}).get(variant)
+    if not path or not os.path.exists(path):
         return None
     return pd.read_csv(path)
-
-
-@st.cache_data(show_spinner="Caricamento categorie per-campione...")
-def load_per_sample():
-    if not os.path.exists(PER_SAMPLE_CSV):
-        return None
-    return pd.read_csv(PER_SAMPLE_CSV)
 
 
 def _norm_name(x):
@@ -117,13 +233,13 @@ def _norm_name(x):
 
 
 @st.cache_data(show_spinner="Caricamento patch scores...")
-def load_patch_scores(backbone, variant):
+def load_patch_scores(dataset, backbone, variant):
     """Carica il CSV PatchCore con i punteggi per-patch (colonne auto-rilevate).
 
     Rinomina le colonne a image_name/patch_index/patch_score e aggiunge '_key'
     (nome normalizzato) per un match robusto con le label dell'UMAP.
     """
-    path = (PATCH_CSVS.get(backbone, {}) or {}).get(variant)
+    path = (PATCH_CSVS.get(dataset, {}).get(backbone, {}) or {}).get(variant)
     if not path or not os.path.exists(path):
         return None
     df = pd.read_csv(path)
@@ -152,9 +268,15 @@ def load_patch_scores(backbone, variant):
 # HELPERS
 # ============================================================
 
-def get_rgb(label):
+@st.cache_data(show_spinner="Caricamento manifest ActiveFire_baby...")
+def load_activefire_baby_manifest():
+    return load_manifest(Path(MANIFEST_CSV_ACTIVEFIRE_BABY))
+
+
+def get_rgb(label, dataset):
+    rgb_dir = RGB_DIRS.get(dataset, RGB_DIRS["floga"])
     for ext in [".png", ".jpg", ".jpeg"]:
-        candidate = os.path.join(RGB_DIR, label + ext)
+        candidate = os.path.join(rgb_dir, label + ext)
         if os.path.exists(candidate):
             img = Image.open(candidate)
             img.thumbnail((512, 512), Image.Resampling.LANCZOS)
@@ -162,7 +284,33 @@ def get_rgb(label):
     return None
 
 
-def get_mask(base_name):
+def get_mask(base_name, dataset):
+    if dataset == "activefire":
+        try:
+            m = load_activefire_mask(base_name)
+        except Exception as e:
+            return None, str(e)
+        if m is None:
+            return None, None
+        mask = (m > 0).astype("uint8") * 255
+        return mask, f"{base_name} (ActiveFire GT via load_activefire_mask)"
+
+    if dataset == "activefire_baby":
+        # Maschere .bin (256x256 float32) indicizzate dal manifest.csv, NON i
+        # .tif multi-annotatore del vecchio ActiveFire -- riusa direttamente
+        # load_activefire_baby_mask (patchcore_localization_figures.py), che
+        # a sua volta usa load_mask (pixel_level_metrics.py): stesso codice
+        # gia' usato per generare le metriche pixel-level.
+        try:
+            manifest = load_activefire_baby_manifest()
+            m = load_activefire_baby_mask(base_name, manifest, Path(DATASET_ROOT_ACTIVEFIRE_BABY))
+        except Exception as e:
+            return None, str(e)
+        if m is None:
+            return None, None
+        mask = (m > 0).astype("uint8") * 255
+        return mask, f"{base_name} (ActiveFire_baby GT via manifest.csv)"
+
     filename = base_name + "_mask.pt"
     full_path = os.path.join(MASK_ROOT, filename)
     if not os.path.exists(full_path):
@@ -181,32 +329,30 @@ def get_mask(base_name):
 
 
 def compute_heatmap_grid(df_patch, key):
-    """Ritorna (heatmap 2D normalizzata 0-1, stats) per un campione.
+    """Ritorna (heatmap 2D con valori RAW, stats) per un campione.
 
-    Normalizzazione PER-IMMAGINE robusta (percentili 2-98): mette in risalto il
-    picco di anomalia dentro l'immagine (ideale per vedere DOVE cade), senza farsi
-    schiacciare da un singolo patch estremo. Orientamento per righe (verificato).
+    Normalizzazione PER-IMMAGINE (percentili 2-98), stessa formula e stesso
+    default (norm_mode="per-image") di patchcore_localization_figures.py.
     """
     sub = df_patch[df_patch["_key"] == key].sort_values("patch_index")
     if sub.empty:
         raise ValueError(f"nessun patch score per: {key}")
 
     raw = sub["patch_score"].astype(float).values
+
     lo, hi = np.percentile(raw, [2, 98])
     if hi <= lo:
         lo, hi = float(raw.min()), float(raw.max())
-    denom = (hi - lo) if hi > lo else 1.0
-    scores = np.clip((raw - lo) / denom, 0.0, 1.0)
 
-    n = len(scores)
+    n = len(raw)
     side = int(np.sqrt(n))
     if side * side != n:
         raise ValueError(f"numero patch {n} non e' un quadrato perfetto")
 
-    hm = scores.reshape((side, side))
+    # NIENTE riscalatura a 0-1: teniamo i punteggi RAW, come in
+    # patchcore_localization_figures.py -> Normalize(vmin=lo, vmax=hi) su dati raw.
+    hm = raw.reshape((side, side))
 
-    # contrasto dell'immagine RISPETTO al dataset: se e' piccolo, la struttura che
-    # vedi e' solo rumore stirato dalla normalizzazione per-immagine (es. anysat).
     gvmin = df_patch.attrs.get("vmin")
     gvmax = df_patch.attrs.get("vmax")
     rel_contrast = None
@@ -215,7 +361,9 @@ def compute_heatmap_grid(df_patch, key):
 
     stats = {"min": float(raw.min()), "max": float(raw.max()),
              "mean": float(raw.mean()), "std": float(raw.std()),
-             "side": side, "n": n, "rel_contrast": rel_contrast}
+             "side": side, "n": n, "rel_contrast": rel_contrast,
+             "vmin": lo, "vmax": hi,
+             "norm": "per-immagine 2-98% (identico a patchcore_localization_figures.py)"}
     return hm, stats
 
 
@@ -261,10 +409,10 @@ def compute_change_grid(df_patch, base):
     return hm, stats
 
 
-def render_standalone(hm, key, cmap=HEATMAP_CMAP):
-    """Heatmap da sola, con colorbar (usata se manca la RGB)."""
+def render_standalone(hm, key, vmin, vmax, cmap=HEATMAP_CMAP):
+    """Heatmap da sola, con colorbar sui valori RAW (usata se manca la RGB)."""
     fig, ax = plt.subplots()
-    im = ax.imshow(hm, cmap=cmap, interpolation="bilinear", vmin=0, vmax=1)
+    im = ax.imshow(hm, cmap=cmap, interpolation="bilinear", vmin=vmin, vmax=vmax)
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
     ax.set_title(key, fontsize=8)
     ax.axis("off")
@@ -275,19 +423,24 @@ def render_standalone(hm, key, cmap=HEATMAP_CMAP):
     return buf
 
 
-def render_overlay(rgb_img, hm, cmap="jet", alpha=0.5, mask=None):
-    """Heatmap sovrapposta alla RGB post; se passata, disegna il contorno GT."""
+def render_overlay(rgb_img, hm, vmin, vmax, cmap=HEATMAP_CMAP, alpha=0.5, mask=None):
+    """Heatmap sovrapposta alla RGB post; se passata, disegna il contorno GT.
+
+    Stesso stile di patchcore_localization_figures.py: colormap inferno, valori
+    RAW (vmin/vmax = percentili usati per la heatmap standalone), contorno GT
+    in verde lime.
+    """
     rgb = np.asarray(rgb_img.convert("RGB"))
     H, W = rgb.shape[:2]
     fig, ax = plt.subplots()
     ax.imshow(rgb)
-    ax.imshow(hm, cmap=cmap, alpha=alpha, vmin=0, vmax=1,
+    ax.imshow(hm, cmap=cmap, alpha=alpha, vmin=vmin, vmax=vmax,
               extent=[0, W, H, 0], interpolation="bilinear")
     if mask is not None:
         m = np.asarray(Image.fromarray((mask > 0).astype("uint8") * 255)
                        .resize((W, H), Image.NEAREST))
         if m.max() > 0:
-            ax.contour(m, levels=[127], colors="cyan", linewidths=1.3)
+            ax.contour(m, levels=[127], colors="lime", linewidths=1.4)
     ax.axis("off")
     buf = BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", pad_inches=0.05)
@@ -309,27 +462,26 @@ def find_heatmap_grid(df_patch, candidates):
     return None, last_err
 
 
-def add_category_to_df(df_umap, df_per_sample):
-    if df_per_sample is None or df_umap is None:
-        return df_umap
-
-    stem_col = next((c for c in ["stem", "sample_name", "image_name", "label"]
-                     if c in df_per_sample.columns), None)
-    cat_col  = next((c for c in ["categoria", "category", "group"]
-                     if c in df_per_sample.columns), None)
-
-    if stem_col is None or cat_col is None:
-        return df_umap
-
-    cat_map = dict(zip(df_per_sample[stem_col].astype(str),
-                       df_per_sample[cat_col].astype(str)))
-
-    def get_cat(label):
-        base = str(label).replace("_pre", "").replace("_post", "")
-        return cat_map.get(base, cat_map.get(str(label), "sconosciuto"))
-
+def add_gruppo_to_df(df_umap):
+    """Aggiunge la colonna 'gruppo' per la visualizzazione memory bank:
+    - PRE  -> "Memory Bank (PRE)"   (riferimento normale usato da PatchCore)
+    - POST normale (anomaly_label==0) -> "Normale (POST)"
+    - POST anomalo (anomaly_label==1) -> "Anomalo (POST)"
+    - POST senza anomaly_label disponibile -> "POST (sconosciuto)"
+    """
     df_umap = df_umap.copy()
-    df_umap["categoria"] = df_umap["label"].apply(get_cat)
+    label = df_umap["label"].astype(str)
+    is_pre = label.str.endswith("_pre")
+
+    if "anomaly_label" in df_umap.columns:
+        gruppo = np.where(
+            is_pre, "Memory Bank (PRE)",
+            np.where(df_umap["anomaly_label"] == 1, "Anomalo (POST)", "Normale (POST)"),
+        )
+    else:
+        gruppo = np.where(is_pre, "Memory Bank (PRE)", "POST (sconosciuto)")
+
+    df_umap["gruppo"] = gruppo
     return df_umap
 
 # ============================================================
@@ -338,16 +490,31 @@ def add_category_to_df(df_umap, df_per_sample):
 
 st.sidebar.header("⚙️ Controlli")
 
-backbone = st.sidebar.selectbox("Backbone UMAP", list(UMAP_CSVS.keys()))
+dataset = st.sidebar.selectbox(
+    "Dataset", list(DATASET_LABELS.keys()),
+    format_func=lambda d: DATASET_LABELS.get(d, d),
+)
 
+backbone = st.sidebar.selectbox("Backbone UMAP", list(UMAP_CSVS[dataset].keys()))
+
+# Solo le varianti effettivamente configurate per questo dataset/backbone
+# (es. UniverSat su ActiveFire ha per ora solo "frozen").
+available_variants = [v for v in ["finetuned", "frozen"]
+                       if v in UMAP_CSVS[dataset].get(backbone, {})]
 variant = st.sidebar.radio(
     "Rete",
-    ["finetuned", "frozen"],
+    available_variants,
     index=0,
     horizontal=True,
 )
 
-show_only_anomalies = st.sidebar.checkbox("Mostra solo anomalie", value=False)
+st.sidebar.markdown("**Punti da mostrare**")
+show_memory_bank = st.sidebar.checkbox(
+    "⚪ Memory Bank (PRE — riferimento normale)", value=True,
+    help="I campioni PRE, usati da PatchCore come riferimento 'normale' per costruire la memory bank.",
+)
+show_normal = st.sidebar.checkbox("🔵 Normale (POST)", value=True)
+show_anomaly = st.sidebar.checkbox("🔴 Anomalo (POST)", value=True)
 
 show_heatmap = True  # heatmap sempre attiva
 
@@ -361,20 +528,33 @@ hm_alpha   = st.sidebar.slider("Trasparenza heatmap", 0.0, 1.0, 0.5, 0.05)
 # LOAD
 # ============================================================
 
-df_umap       = load_umap(backbone, variant)
-df_per_sample = load_per_sample()
-df_patch      = load_patch_scores(backbone, variant)
+df_umap  = load_umap(dataset, backbone, variant)
+df_patch = load_patch_scores(dataset, backbone, variant)
 
 if df_umap is None:
-    st.error(f"CSV UMAP non trovato per {backbone} [{variant}].")
+    st.error(f"CSV UMAP non trovato per {DATASET_LABELS[dataset]} — {backbone} [{variant}].")
     st.stop()
 
-df_umap = add_category_to_df(df_umap, df_per_sample)
+df_umap = add_gruppo_to_df(df_umap)
 
-# Filtri
-df_vis = df_umap.copy()
-if show_only_anomalies and "anomaly_label" in df_vis.columns:
-    df_vis = df_vis[df_vis["anomaly_label"] == 1]
+# Vista "memory bank": i PRE (riferimento normale usato da PatchCore) e i
+# POST (colorati per stato Normale/Anomalo) sono filtrati in base alle
+# checkbox della sidebar.
+selected_groups = []
+if show_memory_bank:
+    selected_groups.append("Memory Bank (PRE)")
+if show_normal:
+    selected_groups.extend(["Normale (POST)", "POST (sconosciuto)"])
+if show_anomaly:
+    selected_groups.append("Anomalo (POST)")
+df_vis = df_umap[df_umap["gruppo"].isin(selected_groups)].copy()
+
+# Ordine di disegno: Memory Bank per prima (sotto, sfondo), poi Normale,
+# poi Anomalo per ultimo (sopra) -- cosi' si vede la distanza degli
+# anomali dalla nuvola della memory bank, come chiesto dalle prof.
+_rank = {g: i for i, g in enumerate(GROUP_ORDER)}
+df_vis["_rank"] = df_vis["gruppo"].map(_rank).fillna(1)
+df_vis = df_vis.sort_values("_rank").drop(columns="_rank").reset_index(drop=True)
 
 # ============================================================
 # LAYOUT
@@ -383,40 +563,42 @@ if show_only_anomalies and "anomaly_label" in df_vis.columns:
 left_col, right_col = st.columns([3, 2])
 
 with left_col:
-    st.subheader(f"UMAP — {backbone} [{variant}]")
+    st.subheader(f"UMAP — {DATASET_LABELS[dataset]} — {backbone} [{variant}]")
+    st.caption("I punti grigi (Memory Bank) sono i campioni PRE: il riferimento 'normale' che "
+               "PatchCore usa per calcolare la distanza di anomalia. I punti POST sono colorati "
+               "per stato: idealmente gli Anomali (rosso) si trovano piu' lontani dalla nuvola "
+               "Memory Bank rispetto ai Normali (blu). Clicca un punto per i dettagli.")
 
+    color_col = None
     if df_vis.empty:
         st.warning("Nessun dato con i filtri attuali.")
         selected_points = []
     else:
-        if "categoria" in df_vis.columns:
-            color_col = "categoria"
-            color_map = CATEGORY_COLORS
-        elif "anomaly_label" in df_vis.columns:
-            # fallback: colora per anomalia (Normale vs Anomalo)
-            df_vis["classe"] = df_vis["anomaly_label"].map({0: "Normale", 1: "Anomalo"})
-            color_col = "classe"
-            color_map = {"Normale": "#2196F3", "Anomalo": "#F44336"}
-        else:
-            color_col = None
-            color_map = None
-
-        if "anomaly_label" in df_vis.columns:
-            df_vis = df_vis.sort_values("anomaly_label").reset_index(drop=True)
+        color_col = "gruppo" if "gruppo" in df_vis.columns else None
+        color_map = GROUP_COLORS if color_col else None
 
         fig = px.scatter(
             df_vis, x="x", y="y",
             color=color_col,
             color_discrete_map=color_map,
-            hover_data=[c for c in ["label", "categoria", "classe"] if c in df_vis.columns],
+            hover_data=[c for c in ["label", "gruppo"] if c in df_vis.columns],
             opacity=0.6,
-            title=f"UMAP — {backbone} [{variant}] | Categoria PatchCore",
+            title=f"UMAP — {backbone} [{variant}]",
         )
-        fig.update_traces(marker=dict(size=5))
+        fig.update_traces(marker=dict(size=6))
 
-        if "anomaly_label" in df_vis.columns:
+        if color_col == "gruppo":
+            # Memory Bank: piccola e trasparente (nuvola di sfondo). Normale:
+            # dimensione media. Anomalo: piu' grande e piena -> visivamente
+            # "piu' lontana" dalla memory bank, come richiesto dalle prof.
             for tr in fig.data:
-                if tr.name in ["1", "red", "Anomalo", "solo_anysat", "anysat_manca", "nessuno_becca"]:
+                if tr.name == "Memory Bank (PRE)":
+                    tr.marker.size = 4
+                    tr.marker.opacity = 0.35
+                elif tr.name in ("Normale (POST)", "POST (sconosciuto)"):
+                    tr.marker.size = 6
+                    tr.marker.opacity = 0.7
+                elif tr.name == "Anomalo (POST)":
                     tr.marker.size = 10
                     tr.marker.opacity = 1.0
 
@@ -432,8 +614,9 @@ with left_col:
             select_event=False, override_height=750,
         )
 
-    if df_per_sample is not None:
-        st.caption("**Legenda:** 🔵 facile_tutti · 🟢 solo_anysat · 🔴 anysat_manca · 🟠 mista · 🟣 nessuno_becca")
+    if color_col == "gruppo":
+        st.caption("**Legenda:** ⚪ Memory Bank (PRE, riferimento normale) · 🔵 Normale (POST) · "
+                   "🔴 Anomalo (POST)")
 
 # ============================================================
 # PANNELLO DESTRA
@@ -462,20 +645,18 @@ with right_col:
         pre_label  = base + "_pre"
         post_label = base + "_post"
 
-        # Categoria
-        if "categoria" in df_vis.columns:
-            row_cat = df_vis[df_vis["label"] == selected_label]
-            if not row_cat.empty:
-                cat       = row_cat.iloc[0]["categoria"]
-                color_hex = CATEGORY_COLORS.get(cat, "#888888")
-                st.markdown(f"**Campione:** `{base}`")
-                st.markdown(
-                    f"**Categoria:** <span style='color:{color_hex};"
-                    f"font-weight:bold'>{cat}</span>",
-                    unsafe_allow_html=True,
-                )
-        else:
-            st.markdown(f"**Campione:** `{base}`")
+        st.markdown(f"**Campione:** `{base}`")
+
+        # Gruppo memory-bank del POST (Normale/Anomalo rispetto al riferimento PRE)
+        post_row_all = df_umap[df_umap["label"] == post_label]
+        if not post_row_all.empty and "gruppo" in post_row_all.columns:
+            g = post_row_all.iloc[0]["gruppo"]
+            g_color = GROUP_COLORS.get(g, "#888888")
+            st.markdown(
+                f"**Gruppo (POST):** <span style='color:{g_color};"
+                f"font-weight:bold'>{g}</span>",
+                unsafe_allow_html=True,
+            )
 
         st.markdown("---")
 
@@ -483,8 +664,8 @@ with right_col:
         st.markdown("#### Immagini RGB")
         col_pre, col_post = st.columns(2)
 
-        pre_img  = get_rgb(pre_label)
-        post_img = get_rgb(post_label)
+        pre_img  = get_rgb(pre_label, dataset)
+        post_img = get_rgb(post_label, dataset)
 
         with col_pre:
             st.caption("PRE incendio")
@@ -508,7 +689,7 @@ with right_col:
 
         with col_gt:
             st.caption("Ground Truth mask")
-            mask, mask_file = get_mask(base)
+            mask, mask_file = get_mask(base, dataset)
             if mask is not None:
                 st.image(mask.astype("float32") / 255.0,
                          use_container_width=True)
@@ -517,39 +698,44 @@ with right_col:
 
         with col_hm:
             st.caption(f"Heatmap anomalia post ({backbone} [{variant}])")
-            # image_name nel CSV PatchCore = <label>.pt ; provo POST poi label/base
-            candidates = [
-                post_label + ".pt", post_label,
-                selected_label + ".pt", selected_label,
-                base + ".pt", base,
-            ]
-            hm, info = find_heatmap_grid(df_patch, candidates)
-            if hm is not None:
-                if hm_overlay and post_img is not None:
-                    buf = render_overlay(post_img, hm, alpha=hm_alpha, mask=mask)
-                    cap_extra = "  ·  overlay su RGB post (contorno GT in azzurro)"
-                else:
-                    buf = render_standalone(hm, base)
-                    cap_extra = ""
-                st.image(buf, use_container_width=True)
-                if isinstance(info, dict):
-                    flat = (info["max"] - info["min"]) < 1e-6 or info["std"] < 1e-6
-                    rc = info.get("rel_contrast")
-                    weak = (rc is not None) and (rc < 0.20)
-                    if flat:
-                        note = "  ⚠️ quasi uniforme (nessuna anomalia localizzata)"
-                    elif weak:
-                        note = (f"  ⚠️ contrasto debole vs dataset ({rc*100:.0f}%): "
-                                "struttura probabilmente rumore, non anomalia")
-                    else:
-                        note = cap_extra
-                    st.caption(
-                        f"score raw — min {info['min']:.3f} · max {info['max']:.3f} · "
-                        f"media {info['mean']:.3f} · griglia {info['side']}×{info['side']}"
-                        + note
-                    )
+
+            # Come in patchcore_localization_figures.py: la heatmap si mostra
+            # SOLO per campioni POST anomali (anomaly_label == 1). Per i normali
+            # non c'e' nulla da localizzare, quindi non la calcoliamo nemmeno.
+            post_row = df_umap[df_umap["label"] == post_label]
+            is_anomalous = (
+                not post_row.empty
+                and "anomaly_label" in post_row.columns
+                and int(post_row.iloc[0]["anomaly_label"]) == 1
+            )
+
+            if not is_anomalous:
+                st.info(
+                    "Nessuna heatmap: campione normale (nessuna anomalia da "
+                    "localizzare) — stessa convenzione di patchcore_localization_figures.py."
+                )
             else:
-                st.warning(f"Heatmap non disponibile: {info}")
+                # image_name nel CSV PatchCore = <label>.pt ; provo POST poi label/base
+                candidates = [
+                    post_label + ".pt", post_label,
+                    selected_label + ".pt", selected_label,
+                    base + ".pt", base,
+                ]
+                hm, info = find_heatmap_grid(df_patch, candidates)
+                if hm is not None:
+                    vmin_plot, vmax_plot = info["vmin"], info["vmax"]
+                    # Upsampling della griglia piccola alla risoluzione piena:
+                    # STESSA funzione (importata, non riscritta) usata da
+                    # patchcore_localization_figures.py.
+                    target_hw = mask.shape if mask is not None else (256, 256)
+                    heat_full = upsample_scoremap(hm, target_hw, mode="bilinear")
+                    if hm_overlay and post_img is not None:
+                        buf = render_overlay(post_img, heat_full, vmin_plot, vmax_plot, alpha=hm_alpha, mask=mask)
+                    else:
+                        buf = render_standalone(heat_full, base, vmin_plot, vmax_plot)
+                    st.image(buf, use_container_width=True)
+                else:
+                    st.warning(f"Heatmap non disponibile: {info}")
 
     else:
         st.info("👆 Clicca un punto sulla mappa per vedere i dettagli")
@@ -559,17 +745,24 @@ with right_col:
 # ============================================================
 
 st.markdown("---")
-if df_per_sample is not None and "categoria" in df_umap.columns:
-    counts = df_umap[df_umap["label"].str.endswith("_post")]["categoria"].value_counts()
-    st.markdown("**Distribuzione categorie (POST):**")
-    cols = st.columns(len(counts))
-    for i, (cat, n) in enumerate(counts.items()):
-        color = CATEGORY_COLORS.get(cat, "#888")
-        cols[i].markdown(
-            f"<div style='text-align:center'>"
-            f"<span style='color:{color};font-size:1.5em;font-weight:bold'>{n}</span>"
-            f"<br><small>{cat}</small></div>",
-            unsafe_allow_html=True,
+
+if "gruppo" in df_umap.columns:
+    counts_g = df_umap["gruppo"].value_counts()
+    present  = [g for g in GROUP_ORDER if g in counts_g.index]
+    if present:
+        st.markdown(
+            f"**Distribuzione gruppi — intero dataset {DATASET_LABELS[dataset]} "
+            f"({backbone} [{variant}]):**"
         )
+        cols = st.columns(len(present))
+        for i, g in enumerate(present):
+            n     = int(counts_g[g])
+            color = GROUP_COLORS.get(g, "#888")
+            cols[i].markdown(
+                f"<div style='text-align:center'>"
+                f"<span style='color:{color};font-size:1.5em;font-weight:bold'>{n}</span>"
+                f"<br><small>{g}</small></div>",
+                unsafe_allow_html=True,
+            )
 
 # fine file

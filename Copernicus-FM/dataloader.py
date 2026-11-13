@@ -28,7 +28,14 @@ class Dataset(TorchDataset):
         self.config = config
         self.dataset_type = config.dataset_type.lower()
 
-        if self.dataset_type in ("floga", "activefire_pairs"):
+        # NUOVO: anche "activefire_baby" usa il CSV di split (base_root =
+        # config.data_dir), non un glob sulla root_dir -> va aggiunto qui
+        # accanto ad "activefire_pairs" (stessa logica), altrimenti finirebbe
+        # nel ramo else sotto e fallirebbe cercando un root_dir che non serve.
+        # if self.dataset_type in ("floga", "activefire_pairs"):
+        #     self.root_dir = None
+        if self.dataset_type in ("floga", "activefire_pairs", "activefire_baby",
+                                 "activefire_geo8b"):  # [MOD-8B]
             self.root_dir = None
         else:
             self.root_dir = Path(config.data_dir)
@@ -120,6 +127,41 @@ class Dataset(TorchDataset):
                         continue
                     image_paths.append(path)
             self.image_paths = sorted(image_paths)
+            if not self.image_paths:
+                raise FileNotFoundError(
+                    f"No valid .tif files found from CSV {csv_path} under base {base_root}"
+                )
+
+        # NUOVO: stessa identica logica di "activefire_pairs" (CSV FLOGA-style
+        # sample_name,folder,label -> data_dir/folder/sample_name.tif), solo
+        # con dataset_type diverso per i messaggi di log/errore. Qui NON si
+        # taglia a 8 bande in __getitem__ (vedi sotto): ActiveFire_baby ha gia'
+        # solo 3 bande (B12,B11,B8A) native nel .tif.
+        # [MOD-8B] il geomatched a 8 bande ha lo stesso formato di activefire_baby
+        elif self.dataset_type in ("activefire_baby", "activefire_geo8b"):
+            if config.images_csv is None:
+                raise ValueError(f"dataset_type='{self.dataset_type}' requires config.images_csv")
+            base_root = Path(config.data_dir)
+            csv_path = Path(config.images_csv)
+            if not csv_path.is_file():
+                raise FileNotFoundError(f"ActiveFire_baby CSV not found: {csv_path}")
+            print(f"[INFO] dataset_type='{self.dataset_type}', base={base_root}, csv={csv_path}")
+            image_paths_baby: List[Path] = []
+            with csv_path.open("r", newline="") as f:
+                reader = csv.DictReader(f)
+                expected = {"sample_name", "folder", "label"}
+                if not expected.issubset(reader.fieldnames or []):
+                    raise ValueError(
+                        f"CSV {csv_path} must contain columns {sorted(expected)}, "
+                        f"found {reader.fieldnames}"
+                    )
+                for row in reader:
+                    path = base_root / row["folder"] / f"{row['sample_name']}.tif"
+                    if not path.is_file():
+                        print(f"[WARN] File listed in CSV not found on disk: {path}")
+                        continue
+                    image_paths_baby.append(path)
+            self.image_paths = sorted(image_paths_baby)
             if not self.image_paths:
                 raise FileNotFoundError(
                     f"No valid .tif files found from CSV {csv_path} under base {base_root}"
@@ -242,6 +284,10 @@ def create_dataloader(config: BackboneConfig) -> DataLoader:
             source_info += f", csv={config.images_csv}"
     elif config.dataset_type.lower() == "activefire_pairs":
         source_info = f"ActiveFire base={config.data_dir}, csv={config.images_csv}"
+    # NUOVO: log informativo anche per activefire_baby (altrimenti finirebbe
+    # nel ramo else generico sotto, meno leggibile ma comunque corretto).
+    elif config.dataset_type.lower() in ("activefire_baby", "activefire_geo8b"):  # [MOD-8B]
+        source_info = f"{config.dataset_type} base={config.data_dir}, csv={config.images_csv}"
     else:
         source_info = str(config.data_dir)
 

@@ -53,6 +53,8 @@ from tqdm import tqdm
 
 # Local modules (reuse the Phase-1 backbone wrapper and config/norm helpers)
 from config import build_config
+# [MOD-GRID] patch size calcolata dalla griglia nativa richiesta (--grid)
+from config import patch_size_for_grid
 from model import build_image_encoder, _to_channel_first
 from norm_stats import get_s2_norm_stats
 
@@ -238,10 +240,19 @@ def parse_args() -> argparse.Namespace:
     )
 
     # ---- AnySat-specific knobs ----
-    parser.add_argument("--patch-size-m", type=int, default=160,
-                        help="AnySat patch size in METRES (multiple of 10).")
-    parser.add_argument("--img-size", type=int, default=512,
-                        help="Spatial size (px) tiles are resized to.")
+    # [MOD-GRID] default None -> 160 m come prima (oppure calcolata da --grid)
+    parser.add_argument("--patch-size-m", type=int, default=None,
+                        help="AnySat patch size in METRES (multiple of 10). "
+                             "Default: 160 (come prima), oppure calcolata da --grid.")
+    # [MOD-GRID] default None -> 512 come prima; con --grid l'img_size del preset (128)
+    parser.add_argument("--img-size", type=int, default=None,
+                        help="Spatial size (px) tiles are resized to. Default: 512 "
+                             "(come prima); con --grid l'img_size del preset floga (128).")
+    # [MOD-GRID] griglia NATIVA GxG ottenuta cambiando la patch size
+    parser.add_argument("--grid", type=int, default=None,
+                        help="[MOD-GRID] Griglia NATIVA delle feature patch (es. 4 -> 4x4): "
+                             "patch_size_m = img_size * 10 m / G (128 px -> 320 m). "
+                             "Usare lo STESSO --grid in main.py per estrarre con il checkpoint.")
     parser.add_argument("--output-modality", type=str, default="s2",
                         help="Modality driving the dense sub-patch grid.")
     parser.add_argument("--unfreeze", type=str, default="proportional",
@@ -285,9 +296,12 @@ def parse_args() -> argparse.Namespace:
                              "computed once before training.")
 
     # ===== CACHE OPTIONS (UNCHANGED) =====
-    parser.add_argument("--teacher-cache-path", type=str,
-                        default=str(base_dir / "ckpt/floga_teacher_cache_anysat.pt"),
-                        help="Path to save/load teacher embeddings + center.")
+    # [MOD-GRID] default None -> ckpt/floga_teacher_cache_anysat.pt come prima
+    # (con patch diversa da 160 m: ..._p<patch>.pt, per non riusare la cache 8x8)
+    parser.add_argument("--teacher-cache-path", type=str, default=None,
+                        help="Path to save/load teacher embeddings + center. Default: "
+                             "ckpt/floga_teacher_cache_anysat.pt (+ _p<patch> se la "
+                             "patch non e' 160 m).")
     parser.add_argument("--load-teacher-cache", action="store_true")
     parser.add_argument("--save-teacher-cache", action="store_true")
 
@@ -981,6 +995,23 @@ def evaluate_subspacead(
 # =============================================================================
 #  ORCHESTRATION — model construction CHANGED (torch.hub), flow UNCHANGED
 # =============================================================================
+def _check_teacher_cache_patch(data, cache_path, patch_size_m, legacy_patch_size_m=None):
+    """[MOD-GRID] Non riusare una teacher cache calcolata con un'altra patch size.
+
+    Le embedding del teacher (media dei token di patch) dipendono dalla patch:
+    ricaricare quella della griglia 8x8 in un run 4x4 non darebbe errori ma
+    falserebbe in silenzio center e distillation. Le cache salvate prima di
+    questa modifica non hanno 'patch_size_m': si assume legacy_patch_size_m.
+    """
+    cached = data.get("patch_size_m", legacy_patch_size_m) if isinstance(data, dict) else None
+    if cached is not None and int(cached) != int(patch_size_m):
+        raise SystemExit(
+            f"[ERRORE] [MOD-GRID] la teacher cache {cache_path} e' stata calcolata con "
+            f"patch_size_m={cached} m, ma questo run usa patch_size_m={patch_size_m} m. "
+            f"Togli --load-teacher-cache (viene ricalcolata) oppure passa un altro "
+            f"--teacher-cache-path.")
+
+
 def run_training(args: argparse.Namespace, batch_size: int) -> None:
     device = select_device(args.device)
     set_global_seed(args.seed)
@@ -992,6 +1023,28 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
 
     # S2 normalisation stats (custom or DOFA fallback)
     s2_mean, s2_std = get_s2_norm_stats(args.s2_mean, args.s2_std)
+
+    # [MOD-GRID] risoluzione di img_size / patch_size_m (idempotente: in caso
+    # di OOM main() richiama run_training con gli stessi args)
+    _floga_cfg = build_config("floga")
+    if args.img_size is None:
+        args.img_size = _floga_cfg.img_size if args.grid is not None else 512
+    if args.grid is not None:
+        _floga_cfg.img_size = args.img_size
+        ps_grid = patch_size_for_grid(_floga_cfg, args.grid)
+        if args.patch_size_m is not None and int(args.patch_size_m) != ps_grid:
+            raise SystemExit(
+                f"[ERRORE] [MOD-GRID] --grid {args.grid} richiede patch_size_m={ps_grid} m "
+                f"ma e' stato passato --patch-size-m {args.patch_size_m}: usane uno solo.")
+        args.patch_size_m = ps_grid
+        print(f"[INFO] [MOD-GRID] --grid {args.grid} -> patch_size_m = {ps_grid} m "
+              f"(img_size {args.img_size} px)")
+    if args.patch_size_m is None:
+        args.patch_size_m = 160
+    if args.teacher_cache_path is None:
+        _tag = "" if int(args.patch_size_m) == 160 else f"_p{args.patch_size_m}"
+        args.teacher_cache_path = str(Path(__file__).resolve().parent
+                                      / f"ckpt/floga_teacher_cache_anysat{_tag}.pt")
 
     img_size = args.img_size
     patch_size_m = args.patch_size_m
@@ -1065,9 +1118,12 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
 
     # ---- Teacher cache + center ----
     cache_path = Path(args.teacher_cache_path)
+    print(f"[INFO] teacher_cache_path = {cache_path}")
     if args.load_teacher_cache and cache_path.exists():
         print(f"[INFO] Loading teacher cache from {cache_path}")
         data = torch.load(cache_path, map_location="cpu")
+        # [MOD-GRID] le cache salvate prima di questa modifica erano a 160 m
+        _check_teacher_cache_patch(data, cache_path, patch_size_m, legacy_patch_size_m=160)
         teacher_cache = data["cache"]
         center_cpu = data["center"]
     else:
@@ -1079,7 +1135,9 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         if args.save_teacher_cache:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             print(f"[INFO] Saving teacher cache to {cache_path}")
-            torch.save({"cache": teacher_cache, "center": center_cpu}, cache_path)
+            # [MOD-GRID] salvo anche la patch size, per il controllo al reload
+            torch.save({"cache": teacher_cache, "center": center_cpu,
+                        "patch_size_m": patch_size_m, "img_size": img_size}, cache_path)
 
     center = center_cpu.to(device)
 

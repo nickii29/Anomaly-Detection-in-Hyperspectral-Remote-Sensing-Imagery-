@@ -75,6 +75,8 @@ from tqdm import tqdm
 import logging
 import tifffile
 from config import build_config
+# [MOD-GRID] patch size e output_grid coerenti (griglia nativa)
+from config import apply_patch_grid, set_patch_size, describe_patch_geometry
 from model import build_image_encoder
 from norm_stats import get_s2_norm_stats
 
@@ -191,6 +193,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-root", type=str, default=str(default_data_root))
     parser.add_argument("--splits-root", type=str, default=str(default_splits_root))
+    parser.add_argument("--dataset-preset", type=str, default="activefire_pairs",
+                        choices=["activefire_pairs", "activefire_baby_pairs"],
+                        help="Preset di config.py (bande, lunghezze d'onda, "
+                             "pixel_scale, geometria). Default = comportamento "
+                             "originale (ActiveFire 8 bande). Per ActiveFire_baby "
+                             "usare 'activefire_baby_pairs' insieme a --data-root/"
+                             "--splits-root .../new_split_activefire_baby.")
 
     parser.add_argument("--train-csv", type=str, default="images_train_semisupervised.csv")
     parser.add_argument("--val-csv", type=str, default="images_val_semisupervised.csv")
@@ -217,6 +226,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--img-size", type=int, default=None,
                         help="Spatial size (px) tiles are resized to. Default: "
                              "taken from config.py's activefire_pairs preset (128).")
+    # [MOD-GRID] griglia NATIVA GxG ottenuta cambiando la patch size
+    parser.add_argument("--grid", type=int, default=None,
+                        help="[MOD-GRID] Griglia NATIVA delle feature patch (es. 4 -> 4x4): "
+                             "patch_size_m = img_size * input_res_m / G (128*60/4 = 1920 m) "
+                             "e output_grid = G. Usare lo STESSO --grid in main.py per "
+                             "estrarre con il checkpoint. Alternativa a --patch-size-m.")
     parser.add_argument("--unfreeze", type=str, default="proportional",
                         choices=["proportional", "last_block", "last_n",
                                  "full", "frozen"],
@@ -262,10 +277,14 @@ def parse_args() -> argparse.Namespace:
                         help="Skip the frozen-teacher SubspaceAD baseline "
                              "computed once before training.")
 
-    # ===== CACHE OPTIONS (UNCHANGED) =====
-    parser.add_argument("--teacher-cache-path", type=str,
-                        default=str(base_dir / "ckpt/activefire_teacher_cache_universat.pt"),
-                        help="Path to save/load teacher embeddings + center.")
+    # ===== CACHE OPTIONS =====
+    # default=None: se non passato, run_training() lo deriva da --dataset-preset
+    # (es. ckpt/activefire_baby_pairs_teacher_cache_universat.pt), cosi' la cache
+    # di un preset non viene mai riusata per sbaglio con l'altro. Per il preset
+    # originale il nome resta quello di prima (activefire_teacher_cache_universat.pt).
+    parser.add_argument("--teacher-cache-path", type=str, default=None,
+                        help="Path to save/load teacher embeddings + center. "
+                             "Default: derivato da --dataset-preset.")
     parser.add_argument("--load-teacher-cache", action="store_true")
     parser.add_argument("--save-teacher-cache", action="store_true")
 
@@ -924,6 +943,23 @@ def evaluate_subspacead(
 # =============================================================================
 #  ORCHESTRATION — model construction CHANGED (UniverSat config), flow UNCHANGED
 # =============================================================================
+def _check_teacher_cache_patch(data, cache_path, patch_size_m, legacy_patch_size_m=None):
+    """[MOD-GRID] Non riusare una teacher cache calcolata con un'altra patch size.
+
+    Le embedding del teacher (media dei token di patch) dipendono dalla patch:
+    ricaricare quella della griglia 8x8 in un run 4x4 non darebbe errori ma
+    falserebbe in silenzio center e distillation. Le cache salvate prima di
+    questa modifica non hanno 'patch_size_m': si assume legacy_patch_size_m.
+    """
+    cached = data.get("patch_size_m", legacy_patch_size_m) if isinstance(data, dict) else None
+    if cached is not None and float(cached) != float(patch_size_m):
+        raise SystemExit(
+            f"[ERRORE] [MOD-GRID] la teacher cache {cache_path} e' stata calcolata con "
+            f"patch_size_m={cached} m, ma questo run usa patch_size_m={patch_size_m} m. "
+            f"Togli --load-teacher-cache (viene ricalcolata) oppure passa un altro "
+            f"--teacher-cache-path.")
+
+
 def run_training(args: argparse.Namespace, batch_size: int) -> None:
     device = select_device(args.device)
     set_global_seed(args.seed)
@@ -937,11 +973,32 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     # config used by the frozen extraction (main.py): real wavelengths_um,
     # real input_res_m (GSD-corrected), pixel_scale, patch_size_m, output_grid.
     # This keeps fine-tuning input identical in convention to the fixed baseline.
-    config = build_config("activefire_pairs")
+    config = build_config(args.dataset_preset)
+    print(f"[INFO] dataset_preset='{args.dataset_preset}' -> "
+          f"n_input_bands={config.n_input_bands}, "
+          f"wavelengths_um={config.wavelengths_um}, "
+          f"pixel_scale={config.pixel_scale}, input_res_m={config.input_res_m}")
+    if config.checkpoint_path is not None:
+        print(f"[WARN] config.checkpoint_path = {config.checkpoint_path} -- teacher e "
+              f"student NON partirebbero dai pesi pretrained. Deve essere None.")
     if args.img_size is not None:
         config.img_size = args.img_size
-    if args.patch_size_m is not None:
-        config.patch_size_m = args.patch_size_m
+    # [MOD-GRID] patch size e output_grid SEMPRE coerenti. Prima output_grid
+    # restava 8 (scritto nel preset) anche cambiando --patch-size-m, e
+    # UniverSat ricampionava in silenzio la griglia latente a 8x8.
+    # Idempotente: in caso di OOM main() richiama run_training con gli stessi args.
+    if args.grid is not None:
+        apply_patch_grid(config, args.grid)
+        if args.patch_size_m is not None and float(args.patch_size_m) != float(config.patch_size_m):
+            raise SystemExit(
+                f"[ERRORE] [MOD-GRID] --grid {args.grid} richiede patch_size_m="
+                f"{config.patch_size_m} m ma e' stato passato --patch-size-m "
+                f"{args.patch_size_m}: usane uno solo.")
+        # registrata in vars(args) -> salvata nel checkpoint
+        args.patch_size_m = config.patch_size_m
+    elif args.patch_size_m is not None:
+        set_patch_size(config, args.patch_size_m)
+    print(f"[INFO] [MOD-GRID] {describe_patch_geometry(config)}")
     img_size = config.img_size
     patch_size_m = config.patch_size_m
 
@@ -1007,10 +1064,28 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     log_first_batch_shapes(full_train_loader, student, device, use_amp, config)
 
     # ---- Teacher cache + center ----
-    cache_path = Path(args.teacher_cache_path)
+    if args.teacher_cache_path is not None:
+        cache_path = Path(args.teacher_cache_path)
+    else:
+        base_dir = Path(__file__).resolve().parent
+        # [MOD-GRID] patch diversa da quella del preset (960 m) -> suffisso
+        # _p<patch>, cosi' la cache della griglia 8x8 non viene ricaricata per
+        # sbaglio. Con la patch del preset il nome resta quello di prima.
+        _legacy_ps = build_config(args.dataset_preset).patch_size_m
+        _tag = "" if float(patch_size_m) == float(_legacy_ps) else f"_p{patch_size_m:g}"
+        if args.dataset_preset == "activefire_pairs":
+            # nome invariato rispetto a prima, per poter riusare cache gia' salvate
+            cache_path = base_dir / f"ckpt/activefire_teacher_cache_universat{_tag}.pt"
+        else:
+            cache_path = base_dir / f"ckpt/{args.dataset_preset}_teacher_cache_universat{_tag}.pt"
+    print(f"[INFO] teacher_cache_path = {cache_path}")
     if args.load_teacher_cache and cache_path.exists():
         print(f"[INFO] Loading teacher cache from {cache_path}")
         data = torch.load(cache_path, map_location="cpu")
+        # [MOD-GRID] le cache salvate prima di questa modifica sono tutte
+        # alla patch del preset (960 m)
+        _check_teacher_cache_patch(data, cache_path, patch_size_m,
+                                   legacy_patch_size_m=build_config(args.dataset_preset).patch_size_m)
         teacher_cache = data["cache"]
         center_cpu = data["center"]
     else:
@@ -1022,7 +1097,9 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         if args.save_teacher_cache:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             print(f"[INFO] Saving teacher cache to {cache_path}")
-            torch.save({"cache": teacher_cache, "center": center_cpu}, cache_path)
+            # [MOD-GRID] salvo anche la patch size, per il controllo al reload
+            torch.save({"cache": teacher_cache, "center": center_cpu,
+                        "patch_size_m": patch_size_m, "img_size": img_size}, cache_path)
 
     center = center_cpu.to(device)
 

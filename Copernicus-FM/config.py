@@ -80,6 +80,31 @@ _DATASET_DEFAULTS = {
         "gsd_meters": 30.0,
         "images_csv": Path("/data/datasets/ndepalma/new_split_activefire/images_test_semisupervised.csv"),
     },
+    # NUOVO: ActiveFire_baby, stesso dataset "FLOGA-style" gia' usato dal
+    # backbone HyperFree in questa sessione (build_activefire_baby_split.py
+    # traduce ActiveFire_baby/manifest.csv nella stessa struttura
+    # ActiveFire_baby_PRE/ + ActiveFire_baby_POST/ + CSV di split, condivisa
+    # da "tutta la pipeline" per costruzione, quindi va bene riusare lo stesso
+    # data_dir gia' verificato per HyperFree). gsd_meters=30.0 gia' verificato
+    # (manifest.csv -> tutti sample LC08_* = Landsat-8, risoluzione nativa 30m
+    # su tutte e 3 le bande B12/B11/B8A). Solo 3 bande (non 8 come
+    # activefire_pairs): i wavelengths corrispondenti sono in
+    # utils/spectral_meta.py sotto "activefire_baby".
+    "activefire_baby": {
+        "data_dir": Path("/data/datasets/ndepalma/new_split_activefire_baby"),
+        "gsd_meters": 30.0,
+        "images_csv": Path("/data/datasets/ndepalma/new_split_activefire_baby/images_test_semisupervised.csv"),
+    },
+    # [MOD-8B] ActiveFire geomatched a 8 bande (build_activefire_geomatched_8bands.py):
+    # stessi sample, split, etichette e PRE di activefire_baby, ma con le 8 bande
+    # Landsat-8 non termiche [B1, B2, B3, B4, B5, B6, B7, B9] (wavelengths in
+    # utils/spectral_meta.py, stessi valori di activefire_pairs). Nessun taglio di
+    # bande: sono gia' 8 su disco. Stessa normalizzazione (min-max per banda).
+    "activefire_geo8b": {
+        "data_dir": Path("/data/datasets/ndepalma/new_split_activefire_geomatched_8b"),
+        "gsd_meters": 30.0,
+        "images_csv": Path("/data/datasets/ndepalma/new_split_activefire_geomatched_8b/images_test_semisupervised.csv"),
+    },
     "hyperseg": {
         "data_dir": Path("../HyperSeg/HyperSeg_Full"),
         "gsd_meters": 3.3,

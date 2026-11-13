@@ -12,12 +12,15 @@ import torch
 import torch.nn as nn
 
 from config import BackboneConfig
+# [MOD-GRID] risoluzione usata da UniverSat per il tile (override o registry)
+from config import input_res_m_of
 
 
 class UniverSatWrapper(nn.Module):
     def __init__(self, config: BackboneConfig) -> None:
         super().__init__()
         self.config = config
+        self._warned_grid = False   # [MOD-GRID] avviso output_grid != latente, una volta
         self.model = self._load_pretrained()
 
         # Carica un eventuale checkpoint FINETUNATO (se checkpoint_path is None
@@ -34,6 +37,7 @@ class UniverSatWrapper(nn.Module):
                 missing, unexpected = self.load_state_dict(sd, strict=False)
                 print(f"[INFO] Loaded FINETUNED checkpoint {ckpt_path} into wrapper "
                       f"(missing={len(missing)}, unexpected={len(unexpected)})")
+                self._warn_ckpt_patch(state.get("args"))
             else:
                 if isinstance(state, dict) and "state_dict" in state:
                     state = state["state_dict"]
@@ -45,6 +49,28 @@ class UniverSatWrapper(nn.Module):
         for p in self.model.parameters():
             p.requires_grad_(False)
         self.model.eval()
+
+    def _warn_ckpt_patch(self, ck_args) -> None:
+        """[MOD-GRID] Avvisa se il checkpoint e' stato finetunato con un'altra patch.
+
+        Gli script di training salvano vars(args). Nel training ActiveFire
+        patch_size_m=None significa "patch del preset" (960 m).
+        """
+        if not isinstance(ck_args, dict) or "patch_size_m" not in ck_args:
+            return
+        ck_ps = ck_args.get("patch_size_m")
+        if ck_ps is None:
+            try:
+                from config import build_config
+                ck_ps = build_config(self.config.dataset_type).patch_size_m
+            except Exception:
+                return
+        if float(ck_ps) != float(self.config.patch_size_m):
+            print(f"[WARN] [MOD-GRID] checkpoint finetunato con patch_size_m={ck_ps} m, "
+                  f"ma l'estrazione usa patch_size_m={self.config.patch_size_m} m: "
+                  f"griglia di training e di estrazione diverse. Per un confronto pulito "
+                  f"rifai il fine-tuning con la stessa patch (--grid / --patch-size-m), "
+                  f"oppure dichiaralo in tesi.")
 
     def _load_pretrained(self) -> nn.Module:
         cfg = self.config
@@ -83,9 +109,32 @@ class UniverSatWrapper(nn.Module):
             data = {mod_key: batch[mod_key], date_key: batch[date_key]}
             encode_extra = {}
 
+        # [MOD-GRID] griglia LATENTE reale, calcolata come hubconf.encode():
+        # pixel per patch = patch_size_m / res, lato = H // pixel per patch.
+        # Se output_grid['patch'] e' diverso, UniverSat ricampiona internamente
+        # (Bilinear_out + CA_Sub) e la griglia non e' piu' quella nativa.
+        res = input_res_m_of(cfg)
+        patch_px = max(int((cfg.patch_size_m / 10) * 10 / res), 1)
+        latent_side = max(data[mod_key].shape[-1] // patch_px, 1)
+        g_native = getattr(cfg, "patch_grid", None)
+        if g_native and latent_side != g_native:
+            raise ValueError(
+                f"[MOD-GRID] griglia latente {latent_side}x{latent_side} (tile "
+                f"{data[mod_key].shape[-1]} px, patch {cfg.patch_size_m} m = {patch_px} px) "
+                f"ma era richiesta la griglia nativa {g_native}x{g_native}.")
+
         outputs: dict[str, torch.Tensor] = {}
         for mode in cfg.extract_modes:
             grid = cfg.output_grid[mode]
+            if mode == "patch" and grid != latent_side:
+                msg = (f"output_grid={grid} ma la griglia latente e' "
+                       f"{latent_side}x{latent_side}: UniverSat ricampiona "
+                       f"{latent_side}->{grid} invece di dare la griglia nativa.")
+                if g_native:
+                    raise ValueError(f"[MOD-GRID] {msg}")
+                if not self._warned_grid:
+                    print(f"[WARN] [MOD-GRID] {msg}")
+                    self._warned_grid = True
             feats, _ = self.model.encode(
                 data,
                 patch_size=cfg.patch_size_m,

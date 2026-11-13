@@ -260,6 +260,23 @@ def parse_args():
     )
 
     parser.add_argument("--bank-dir", type=str, default="banks")
+    parser.add_argument(
+        "--bank-name",
+        type=str,
+        default=None,
+        help=(
+            "FIX: nome file del memory bank (dentro --bank-dir), INDIPENDENTE da "
+            "--dataset-name. Se omesso, comportamento invariato di prima: il nome "
+            "e' derivato da --dataset-name (rischio di bank diversi tra run se usi "
+            "--dataset-name diversi per scorare split diversi con lo stesso bank, es. "
+            "'combo' vs 'combo_val' -> due bank differenti invece di uno condiviso). "
+            "USO CONSIGLIATO: passa lo STESSO --bank-name in tutte le run (build + "
+            "--load-bank per val + --load-bank per test) di una stessa combo, e usa "
+            "--dataset-name solo per differenziare la cartella --results-root dove "
+            "finiscono i CSV di quella run (es. --dataset-name combo_val, "
+            "--dataset-name combo_test), cosi' bank condiviso ma risultati separati."
+        ),
+    )
     parser.add_argument("--results-root", type=str, default="results")
     parser.add_argument("--dataset-name", type=str, required=True)
     parser.add_argument("--sampling-ratio", type=float, default=1.0)
@@ -296,7 +313,14 @@ def main():
             )
 
     # Memory bank + results paths
-    mem_bank_name = f"{args.dataset_name}_{args.coreset_method}_{args.sampling_ratio}.pt"
+    # FIX: se --bank-name e' passato, il file bank NON dipende piu' da --dataset-name
+    # (prima le due cose erano accoppiate: --dataset-name diversi tra la run "val" e
+    # la run "test" della stessa combo producevano DUE bank diversi invece di uno
+    # condiviso, perche' costruiti ciascuno dalle sole "_pre" del proprio labels-csv).
+    if args.bank_name:
+        mem_bank_name = args.bank_name
+    else:
+        mem_bank_name = f"{args.dataset_name}_{args.coreset_method}_{args.sampling_ratio}.pt"
     bank_path = Path(args.bank_dir) / mem_bank_name
 
     results_dir = Path(args.results_root) / args.dataset_name / args.coreset_method

@@ -10,11 +10,13 @@ from pathlib import Path
 @dataclass
 class BackboneConfig:
 
-    # Which dataset flow to use ("floga", "activefire_pairs", "activefire",
-    # "hyperseg", "spectralearth", "copernicuspretrain", ...).
+    # Which dataset flow to use ("floga", "activefire_pairs", "activefire_baby",
+    # "activefire", "hyperseg", "spectralearth", "copernicuspretrain", ...).
     #   "activefire_pairs" = ActiveFire post/pre pairs read from a FLOGA-style
     #   split CSV (sample_name, folder, label); keeps the first 8 Landsat bands
     #   (drops the thermal B10/B11) to match wavelengths_landsat8_no_thermal.
+    #   "activefire_baby" = NUOVO dataset cross-sensor harmonizzato, 3 bande
+    #   B12/B11/B8A, stesso schema CSV di activefire_pairs (vedi sotto).
     dataset_type: str = "activefire_pairs"
 
     # Single-folder mode (all single-source datasets).
@@ -74,6 +76,58 @@ class BackboneConfig:
                 "gsd_meters": 30.0,
                 "keep_first_n_bands": 8,
                 "images_csv": Path("/data/datasets/ndepalma/new_split_activefire/images_test_semisupervised.csv"),
+            },
+            # ---------------------------------------------------------------
+            # NUOVO: ActiveFire_baby, dataset cross-sensor armonizzato
+            # (AI4SEC_crosssensor_pipeline), 3 bande B12,B11,B8A gia' nell'
+            # ordine del file .bin/.tif (vedi build_activefire_baby_split.py).
+            #   data_dir   = new_split_activefire_baby (stesso schema CSV +
+            #                ActiveFire_baby_PRE/POST di activefire_pairs)
+            #   images_csv = test split di default (memory bank dai PRE del
+            #                test set, come richiesto)
+            #   keep_first_n_bands = None -> gia' solo 3 bande, nessun taglio
+            #   wavelengths = 865/1610/2190 nm (B8A/B11/B12), stessi valori
+            #   S2 nominali gia' usati in wavelengths_floga.npy (NON i valori
+            #   Landsat nativi di wavelengths_landsat8_no_thermal.npy), perche'
+            #   la pipeline di cross-sensor harmonization armonizza le bande
+            #   Landsat per "leggersi" come Sentinel-2 su questi 3 canali.
+            #   ASSUNZIONE DA VERIFICARE: gsd_meters=30.0 (come activefire_pairs,
+            #   stessa dimensione patch 256x256) -- la harmonization pipeline
+            #   sembra fare solo matching spettrale, non resampling spaziale,
+            #   ma non ho potuto controllare il codice della pipeline stessa.
+            # ---------------------------------------------------------------
+            # ---------------------------------------------------------------
+            # AGGIORNAMENTO POST-VERIFICA (23/09/2026): le due assunzioni
+            # sopra sono state controllate sui dati reali (non potevo leggere
+            # il codice della pipeline AI4SEC, ma il manifest.csv di
+            # ActiveFire_baby si autodocumenta a sufficienza):
+            #   1) scene_key/sample_key di TUTTE le 3157 righe di manifest.csv
+            #      iniziano con "LC08_" (Landsat-8 Collection 1/2, product ID
+            #      standard USGS) -> il dataset e' 100% Landsat-8, NESSUNA
+            #      scena Sentinel-2. Quindi l'assunzione "wavelengths S2
+            #      nominali perche' la harmonization fa leggere le bande
+            #      Landsat come Sentinel-2" era una supposizione non
+            #      verificata; i valori corretti sono quelli NATIVI di
+            #      Landsat-8 OLI (stessi di wavelengths_landsat8_no_thermal.npy),
+            #      non i nominali S2. Bande OLI (fonte USGS,
+            #      https://www.usgs.gov/landsat-missions/landsat-8):
+            #        Band 7 (SWIR2, ~ "B12"): 2.11-2.29 um -> centro 2200 nm
+            #        Band 6 (SWIR1, ~ "B11"): 1.57-1.65 um -> centro 1610 nm
+            #        Band 5 (NIR,   ~ "B8A"): 0.85-0.88 um -> centro  865 nm
+            #      -> wavelengths_activefire_baby.npy AGGIORNATO da
+            #         [2190, 1610, 865] a [2200, 1610, 865] (unico valore
+            #         cambiato: canale 0, B12-like, 2190->2200 nm).
+            #   2) gsd_meters=30.0: CONFERMATO. Le bande OLI 5/6/7 sono TUTTE
+            #      a risoluzione nativa 30 m (fonte USGS sopra), e il dataset
+            #      non fa alcun resampling spaziale (patch 256x256 sia in
+            #      activefire_pairs sia in activefire_baby). Nessuna modifica
+            #      necessaria a gsd_meters.
+            # ---------------------------------------------------------------
+            "activefire_baby": {
+                "data_dir": Path("/data/datasets/ndepalma/new_split_activefire_baby"),
+                "wavelengths": Path("/data/datasets/ndepalma/HyperfreeBackbone-ActiveFireNoThermal/wavelengths_activefire_baby.npy"),
+                "gsd_meters": 30.0,
+                "images_csv": Path("/data/datasets/ndepalma/new_split_activefire_baby/images_test_semisupervised.csv"),
             },
             "hyperseg": {
                 "data_dir": Path("/data/datasets/HyperSeg/HyperSeg_Full"),

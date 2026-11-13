@@ -80,7 +80,7 @@ class MemoryBank:
         *,
         sampling_ratio: float = 1.0,
         device: Optional[torch.device | str] = None,
-        random_seed: Optional[int] = None,
+        random_seed: Optional[int] = 42,
         coreset_method: str = "random",
     ) -> None:
         """
@@ -101,7 +101,7 @@ class MemoryBank:
 
             random_seed (Optional[int]):
                 Seed controlling the deterministic random subsampling step.  When
-                ``None`` (default), PyTorch's global RNG state is used.
+                ``None``, PyTorch's global RNG state is used.
 
             coreset_method (str, optional):
                 Name of the strategy that should be used to down-sample the patch
@@ -334,7 +334,10 @@ class MemoryBank:
         if not checkpoint_path.exists():
             raise FileNotFoundError(f"Memory bank file not found: {checkpoint_path}")
 
-        payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        try:
+            payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        except TypeError:  # torch < 1.13 (es. ambiente copernicusfm): weights_only non esiste
+            payload = torch.load(checkpoint_path, map_location="cpu")
 
         try:
             state: MemoryBankState = payload["state"]

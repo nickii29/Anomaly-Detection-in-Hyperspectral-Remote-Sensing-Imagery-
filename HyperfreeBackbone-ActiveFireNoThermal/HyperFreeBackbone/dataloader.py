@@ -35,8 +35,11 @@ class Dataset(TorchDataset):
         # optional band selection (activefire_pairs -> keep first 8, drop thermal)
         self.keep_bands = getattr(config, "keep_first_n_bands", None)
 
-        # floga / activefire_pairs do not use a root directory of files to glob
-        if self.dataset_type in ("floga", "activefire_pairs"):
+        # floga / activefire_pairs / activefire_baby do not use a root directory
+        # of files to glob (activefire_baby = nuovo dataset cross-sensor
+        # B12/B11/B8A, vedi build_activefire_baby_split.py; stessa logica
+        # CSV+folder di activefire_pairs, vedi ramo piu' sotto)
+        if self.dataset_type in ("floga", "activefire_pairs", "activefire_baby"):
             self.root_dir = None
         else:
             self.root_dir = Path(config.data_dir)
@@ -106,14 +109,18 @@ class Dataset(TorchDataset):
         #   path = data_dir / folder / f"{sample_name}.tif"
         #   folder is ActiveFire_PRE / ActiveFire_POST
         # ---------------------------------------------------------
-        elif self.dataset_type == "activefire_pairs":
+        elif self.dataset_type in ("activefire_pairs", "activefire_baby"):
+            # activefire_baby: aggiunto per il nuovo dataset cross-sensor
+            # B12/B11/B8A (vedi build_activefire_baby_split.py). Stesso identico
+            # formato CSV (sample_name,folder,label) + cartelle *_PRE/*_POST di
+            # activefire_pairs, quindi riusa questo stesso ramo invariato.
             if config.images_csv is None:
-                raise ValueError("dataset_type='activefire_pairs' requires config.images_csv")
+                raise ValueError(f"dataset_type='{self.dataset_type}' requires config.images_csv")
             base_root = Path(config.data_dir)
             csv_path = Path(config.images_csv)
             if not csv_path.is_file():
                 raise FileNotFoundError(f"ActiveFire CSV not found: {csv_path}")
-            print(f"[INFO] dataset_type='activefire_pairs', base={base_root}, csv={csv_path}")
+            print(f"[INFO] dataset_type='{self.dataset_type}', base={base_root}, csv={csv_path}")
             image_paths: List[Path] = []
             with csv_path.open("r", newline="") as f:
                 reader = csv.DictReader(f)
@@ -241,7 +248,7 @@ def create_dataloader(config: BackboneConfig) -> DataLoader:
         source_info = f"FLOGA dirs={config.data_dirs}"
         if config.images_csv is not None:
             source_info += f", csv={config.images_csv}"
-    elif config.dataset_type.lower() == "activefire_pairs":
+    elif config.dataset_type.lower() in ("activefire_pairs", "activefire_baby"):
         source_info = f"ActiveFire base={config.data_dir}, csv={config.images_csv}"
     else:
         source_info = str(config.data_dir)

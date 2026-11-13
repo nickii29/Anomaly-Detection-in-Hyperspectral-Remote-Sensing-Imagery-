@@ -1,0 +1,29 @@
+dataset: activefire_baby_run   # nome cartella sotto ./dataset/ (riscritta dall'adattatore ad ogni tile)
+suffix: .tif
+mode: train-detect             # allena l'AE sul pre e rileva sul post (metodo completo)
+batch_size: 8192
+patch_size: 1                   # CONFERMATO: nonostante i nomi banda B12/B11/B8A, le scene sono
+                                 # Landsat 8 (id tipo "LC08_L1TP_..."), stessa risoluzione ~30m di
+                                 # activefire.yaml -> stesso patch_size=1 (pixel-based), non 2.
+                                 # 256/1 = 256x256 patch per tile
+
+lr: 0.0001
+wd: 0.0005
+epoch: 5
+pre_epoch: 1
+
+n_clusters: 4
+lamda: 1
+beta: 1
+hidden_dims: [256, 128, 64]
+latent_dim: 32
+band_num: 3                     # Active Fire baby: 3 bande (B12, B11, B8A)
+get_after_cluster: false
+with_log: false
+gamma: 2
+debug: ""
+exp_sub_folder: ""
+
+device: "cuda"
+
+resume: null

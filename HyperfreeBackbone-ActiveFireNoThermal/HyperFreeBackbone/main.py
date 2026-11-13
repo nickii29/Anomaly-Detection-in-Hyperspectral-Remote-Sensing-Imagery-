@@ -123,5 +123,36 @@ def run(config: BackboneConfig = DEFAULT_CONFIG) -> None:
     print(f"\n✅ Finished! Saved {total_samples} feature files to {config.output_dir}")
 
 
+def _parse_cli_overrides():
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="Override opzionali per l'estrazione feature (Opzione B: "
+                     "calibrazione soglia su validation set). Se non passati, "
+                     "si comporta esattamente come prima (DEFAULT_CONFIG).")
+    ap.add_argument("--dataset", default=None,
+                    help="Override di dataset_type, es. floga o activefire_pairs.")
+    ap.add_argument("--images-csv", default=None,
+                    help="Override di images_csv (es. il CSV di validation filtrato).")
+    ap.add_argument("--output-dir", default=None,
+                    help="Override di output_dir (cartella dove salvare le .pt).")
+    ap.add_argument("--checkpoint-path", default=None,
+                    help="Override del checkpoint finetuned (vuoto = frozen, comportamento invariato).")
+    return ap.parse_args()
+
+
 if __name__ == "__main__":
-    run()
+    _args = _parse_cli_overrides()
+    if _args.dataset or _args.images_csv or _args.output_dir or _args.checkpoint_path:
+        _kwargs = {}
+        if _args.dataset:
+            _kwargs["dataset_type"] = _args.dataset
+        if _args.images_csv:
+            _kwargs["images_csv"] = Path(_args.images_csv)
+        if _args.output_dir:
+            _kwargs["output_dir"] = Path(_args.output_dir)
+        if _args.checkpoint_path:
+            _kwargs["checkpoint_path"] = Path(_args.checkpoint_path)
+        _cfg = BackboneConfig(**_kwargs)
+    else:
+        _cfg = DEFAULT_CONFIG
+    run(_cfg)

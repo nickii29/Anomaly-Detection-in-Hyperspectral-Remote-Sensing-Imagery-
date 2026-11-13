@@ -43,6 +43,25 @@ SPECTRAL_DATABASE = {
         "wavelengths": [490, 560, 665, 705, 740, 783, 1610, 2190, 865],
         "bandwidths": [65, 35, 30, 15, 15, 20, 90, 180, 20],
     },
+    # NUOVO: ActiveFire_baby, 3 sole bande (B12, B11, B8A, in quest'ordine -
+    # vedi build_activefire_baby_split.py: "IMG_SHAPE = (3, 256, 256)  # bande
+    # B12, B11, B8A"). Wavelengths = centri banda nativi Landsat-8 OLI, GIA'
+    # verificati/corretti per HyperFree in questa stessa sessione di lavoro
+    # (manifest.csv -> tutti i sample sono LC08_*, quindi niente valori
+    # "nominali" Sentinel-2): B12~2200nm, B11~1610nm, B8A~865nm. Bandwidths
+    # riprese identiche dalla entry "activefire" qui sopra, per gli stessi tre
+    # wavelength (2200->187, 1610->95, 865->28): stesso sensore, stessa banda,
+    # nessun valore nuovo inventato.
+    "activefire_baby": {
+        "wavelengths": [2200, 1610, 865],
+        "bandwidths": [187, 95, 28],
+    },
+    # [MOD-8B] ActiveFire geomatched a 8 bande: ordine su disco B1, B2, B3, B4,
+    # B5, B6, B7, B9 = stesse 8 bande (e stessi valori) di "activefire_pairs".
+    "activefire_geo8b": {
+        "wavelengths": [443, 482.5, 562.5, 655, 865, 1610, 2200, 1375],
+        "bandwidths": [16, 60, 57, 27, 28, 95, 187, 21],
+    },
 }
 
 

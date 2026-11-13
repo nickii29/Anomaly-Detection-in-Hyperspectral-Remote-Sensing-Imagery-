@@ -1,0 +1,13 @@
+# Quali risultati PatchCore usare per le metriche di segmentazione.
+# Una riga per combinazione:   nome   cartella_TEST   cartella_VAL
+# Le cartelle sono relative a /data/datasets/ndepalma/patchcore/results
+# e ognuna deve contenere random/0.1_patches.csv. Righe con # = ignorate.
+#
+# FROZEN (immagini corrette, _hwc): TEST preso da EmbeddingProjector/umap_explorer_complete.py.
+# Sostituisci DA_COMPLETARE con la cartella del VAL (vedi: find ... -path "*hwc*").
+hyperfree_frozen     hyperfree_baby_frozen_hwc/activefire_baby_hyperfree_frozen_hwc     DA_COMPLETARE
+copernicus_frozen    copernicus_baby_frozen_hwc/activefire_baby_copernicus_frozen_hwc   DA_COMPLETARE
+#
+# FINETUNED: togli il # solo quando hai TEST e VAL estratti dalle immagini corrette.
+# hyperfree_finetuned  DA_COMPLETARE   DA_COMPLETARE
+# copernicus_finetuned DA_COMPLETARE   DA_COMPLETARE

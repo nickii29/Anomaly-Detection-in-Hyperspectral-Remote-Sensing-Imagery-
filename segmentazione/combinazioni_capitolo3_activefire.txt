@@ -1,0 +1,12 @@
+# Capitolo 3 (livello immagine) - ActiveFire (new_split_activefire) - per report_immagine_floga_activefire.py
+# Una riga per backbone:   nome   cartella con 0.1.csv e 0.1_patches.csv del TEST
+# Percorsi = REGISTRY_ACTIVEFIRE di patchcore_localization_figures.py (risultati di TEST gia' usati in tesi).
+# Righe con # = ignorate; combinazioni con file mancanti = [SKIP].
+hyperfree_frozen      /data/datasets/ndepalma/patchcore/results/activefire_frozen/random
+hyperfree_finetuned   /data/datasets/ndepalma/patchcore/results/activefire_finetuned/random
+copernicus_frozen     /data/datasets/ndepalma/patchcore/results/activefire_frozen_copernicus/random
+copernicus_finetuned  /data/datasets/ndepalma/patchcore/results/activefire_finetuned_copernicus/random
+universat_frozen      /data/datasets/ndepalma/patchcore/results/activefire_frozen_universat/random
+universat_finetuned   /data/datasets/ndepalma/patchcore/results/activefire_ft_margin10_10ep/random
+anysat_frozen         /data/datasets/ndepalma/patchcore/results/activefire_frozen_anysat/random
+anysat_finetuned      /data/datasets/ndepalma/patchcore/results/activefire_finetuned_anysat/random

@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 """
-Genera la versione MULTISPETTRALE-SRF a 8 bande di HyperSeg (M2) da HyperSeg_Full
-(AVIRIS, 224 bande), come terza rappresentazione per il test di invarianza a 3 vie.
+Genera le versioni MULTISPETTRALI a 8 bande di HyperSeg da HyperSeg_Full
+(AVIRIS, 224 canali), per il test di invarianza a 3 vie (H / M1 / M2):
 
-  - Bande 1-7: integrazione pesata con la SRF Landsat-8 (L8_B1..B7), stessa logica di
-    convert_to_7bands_weighted_integration.py (SpectralEarth).
-  - Banda 8 (cirrus, 1363-1384 nm): MEDIA sui canali AVIRIS nel range. Non esiste una
-    curva SRF per il cirrus nel repo, ed essendo una banda stretta media ~ SRF.
+  - M1 (media): ogni banda = media dei canali AVIRIS nell'intervallo Landsat.
+  - M2 (SRF)  : bande 1-7 = integrazione pesata con la SRF Landsat-8 (L8_B1..B7),
+                stessa logica di convert_to_7bands_weighted_integration.py
+                (SpectralEarth); banda 8 (cirrus, 1363-1384 nm) = media (non c'e'
+                una curva SRF per il cirrus; banda stretta -> media ~ SRF).
 
-Ordine bande identico a convert_full_to_8bands.py (la M1 a media): [B1..B7, B8_cirrus],
-cosi' M1 e M2 sono per-banda allineate.
+Ordine bande: [B1..B7, B8_cirrus], identico per M1 e M2 (allineate banda per banda).
 
-Le 224 lunghezze d'onda AVIRIS vengono lette dal convert a media (niente trascrizione).
+CORREZIONI (v2):
+  1) Le tile hanno 224 canali, le 220 wavelength (lette da convert_full_to_8bands.py)
+     partono da 404.6 nm: i blocchi della lista sono 28/64/64/64, gli spettrometri
+     AVIRIS 32/64/64/64 -> la lista corrisponde ai canali 5..224. Prima si usavano i
+     canali 1..220 (sfasamento di 4 canali, ~40 nm). Ora: img[:, :, off:off+220]
+     con --band-offset (default 4).
+  2) La griglia AVIRIS non e' crescente (spettrometri sovrapposti): np.gradient
+     dava delta-lambda negativi -> pesi negativi in B4. Ora delta-lambda e' calcolato
+     sulla griglia ORDINATA e limitato a [0, 2*passo mediano].
+  3) M1 viene rigenerata qui con lo stesso offset (la M1 precedente, del convert a
+     media del gruppo, aveva lo stesso sfasamento).
 
 Uso (env con numpy + tifffile):
     python convert_hyperseg_full_to_8bands_srf.py \
-        --in-dir /data/datasets/HyperSeg/HyperSeg_Full \
-        --out-dir /data/datasets/HyperSeg/HyperSeg_8bands_srf \
-        --srf-dir /data/datasets/ndepalma/L8_SRF        # cartella con L8_B1.csv..L8_B7.csv
+        --in-dir   /data/datasets/HyperSeg/HyperSeg_Full \
+        --out-mean /data/datasets/ndepalma/HyperSeg_8bands_mean_v2 \
+        --out-srf  /data/datasets/ndepalma/HyperSeg_8bands_srf_v2 \
+        --srf-dir  /data/datasets/ndepalma/L8_SRF
 """
 
 from __future__ import annotations
@@ -31,7 +42,11 @@ import numpy as np
 import tifffile
 from tqdm import tqdm
 
-CIRRUS_RANGE_NM = (1363.0, 1384.0)   # banda 8, come nel convert a media
+# Intervalli Landsat-8 (nm): B1..B7 come per SpectralEarth, B8 = cirrus
+LANDSAT_RANGES_NM = [
+    (435, 451), (452, 512), (533, 590), (646, 673), (851, 879), (1556, 1651), (2107, 2294),
+    (1363, 1384),
+]
 
 
 def load_aviris_wavelengths_nm(convert_script: str) -> np.ndarray:
@@ -49,34 +64,64 @@ def load_srf_csv(path: str):
     return wl[o], np.clip(srf[o], 0.0, None)
 
 
+def integration_widths(wl: np.ndarray) -> np.ndarray:
+    """delta-lambda per canale sulla griglia ordinata (mai negativo)."""
+    order = np.argsort(wl, kind="stable")
+    ws = wl[order]
+    d = np.diff(ws)
+    step = float(np.median(d[d > 0]))
+    dl_sorted = np.clip(np.gradient(ws), 0.0, 2.0 * step)
+    dl = np.empty_like(dl_sorted)
+    dl[order] = dl_sorted
+    return dl
+
+
+def build_weights(wl: np.ndarray, srf_dir: str):
+    """Matrici dei pesi (8, C): W1 = media nei range, W2 = SRF (B1..B7) + cirrus media.
+    Ogni riga somma a 1. Usata anche dagli script di estrazione (sintesi al volo)."""
+    dl = integration_widths(wl)
+    n = len(wl)
+    # pesi M1 (8, 220): media semplice nei range
+    W1 = np.zeros((8, n))
+    for b, (lo, hi) in enumerate(LANDSAT_RANGES_NM):
+        idx = np.where((wl >= lo) & (wl <= hi))[0]
+        if idx.size == 0:
+            raise RuntimeError(f"nessun canale AVIRIS nel range {lo}-{hi} nm")
+        W1[b, idx] = 1.0 / idx.size
+
+    # pesi M2 (8, 220): SRF * delta-lambda normalizzati (= num/den), cirrus = media
+    W2 = np.zeros((8, n))
+    for b in range(7):
+        s_wl, s = load_srf_csv(os.path.join(srf_dir, f"L8_B{b + 1}.csv"))
+        w = np.interp(wl, s_wl, s, left=0.0, right=0.0) * dl
+        if w.sum() <= 0:
+            raise RuntimeError(f"SRF L8_B{b + 1}: nessun overlap con le bande AVIRIS")
+        W2[b] = w / w.sum()
+    W2[7] = W1[7]
+    assert (W2 >= 0).all()
+    return W1, W2
+
+
 def main():
-    ap = argparse.ArgumentParser(description="HyperSeg_Full (AVIRIS 224) -> 8 bande SRF (M2)")
+    ap = argparse.ArgumentParser(description="HyperSeg_Full (AVIRIS 224) -> 8 bande M1 (media) + M2 (SRF)")
     ap.add_argument("--in-dir", default="/data/datasets/HyperSeg/HyperSeg_Full")
-    ap.add_argument("--out-dir", default="/data/datasets/HyperSeg/HyperSeg_8bands_srf")
+    ap.add_argument("--out-mean", required=True, help="output M1 (media)")
+    ap.add_argument("--out-srf", required=True, help="output M2 (SRF)")
     ap.add_argument("--srf-dir", required=True, help="cartella con L8_B1.csv ... L8_B7.csv")
     ap.add_argument("--convert-script", default="/data/datasets/HyperSeg/convert_full_to_8bands.py")
+    ap.add_argument("--band-offset", type=int, default=4,
+                    help="primo canale della tile corrispondente alla prima wavelength (4)")
     ap.add_argument("--max", type=int, default=0, help="0 = tutte")
     args = ap.parse_args()
 
-    os.makedirs(args.out_dir, exist_ok=True)
-    wl = load_aviris_wavelengths_nm(args.convert_script)   # (224,)
-    dl = np.gradient(wl)                                   # Δλ per l'integrazione
+    os.makedirs(args.out_mean, exist_ok=True)
+    os.makedirs(args.out_srf, exist_ok=True)
+    wl = load_aviris_wavelengths_nm(args.convert_script)   # (220,)
+    n, off = len(wl), args.band_offset
 
-    # SRF bande 1-7, interpolate sulla griglia AVIRIS
-    srfs = []
-    for b in range(1, 8):
-        p = os.path.join(args.srf_dir, f"L8_B{b}.csv")
-        s_wl, s = load_srf_csv(p)
-        s_i = np.interp(wl, s_wl, s, left=0.0, right=0.0)
-        if s_i.sum() == 0:
-            raise RuntimeError(f"SRF {p}: nessun overlap con le bande AVIRIS")
-        srfs.append(s_i)
-    srfs = np.stack(srfs, axis=0)                          # (7, 224)
-
-    cirrus_idx = np.where((wl >= CIRRUS_RANGE_NM[0]) & (wl <= CIRRUS_RANGE_NM[1]))[0]
-    if len(cirrus_idx) == 0:
-        raise RuntimeError("Nessuna banda AVIRIS nel range cirrus")
-    print(f"[INFO] SRF 1-7 caricate | banda 8 (cirrus) = media su {len(cirrus_idx)} canali AVIRIS")
+    W1, W2 = build_weights(wl, args.srf_dir)
+    print(f"[INFO] {n} wavelength | offset {off} (canali {off + 1}..{off + n} della tile) | "
+          f"cirrus = media su {int((W1[7] > 0).sum())} canali")
 
     tifs = sorted(glob.glob(os.path.join(args.in_dir, "*.tif")))
     if args.max:
@@ -85,27 +130,21 @@ def main():
 
     saved = 0
     for tif in tqdm(tifs, unit="tile"):
-        img = tifffile.imread(tif).astype(np.float32)     # (H, W, C)
-        if img.ndim != 3 or img.shape[2] < len(wl):
-            print(f"[WARN] salto {os.path.basename(tif)}: shape {img.shape} (attese >= {len(wl)} bande)")
+        name = os.path.basename(tif)
+        o1, o2 = os.path.join(args.out_mean, name), os.path.join(args.out_srf, name)
+        if os.path.exists(o1) and os.path.exists(o2):
             continue
-        if img.shape[2] > len(wl):
-            # tile AVIRIS a 224 bande, ma il convert a media usa le prime len(wl) (220):
-            # tronco per allineare a wl / dl / SRF, coerente con M1 e con l'estrattore.
-            img = img[:, :, :len(wl)]
+        img = tifffile.imread(tif).astype(np.float32)      # (H, W, C)
+        if img.ndim != 3 or img.shape[2] < off + n:
+            print(f"[WARN] salto {name}: shape {img.shape} (attese >= {off + n} bande)")
+            continue
+        img = img[:, :, off:off + n]                        # canali allineati alle wavelength
 
-        out = []
-        for i in range(7):                                # bande 1-7 via SRF
-            num = np.sum(img * (srfs[i][None, None, :] * dl[None, None, :]), axis=2)
-            den = np.sum(srfs[i] * dl)
-            out.append((num / den).astype(np.float32))
-        out.append(img[:, :, cirrus_idx].mean(axis=2).astype(np.float32))  # banda 8 cirrus (media)
-        out = np.stack(out, axis=2)                        # (H, W, 8)
-
-        tifffile.imwrite(os.path.join(args.out_dir, os.path.basename(tif)), out)
+        tifffile.imwrite(o1, np.tensordot(img, W1.T.astype(np.float32), axes=([2], [0])).astype(np.float32))
+        tifffile.imwrite(o2, np.tensordot(img, W2.T.astype(np.float32), axes=([2], [0])).astype(np.float32))
         saved += 1
 
-    print(f"[DONE] salvate {saved} tile 8-bande-SRF in {args.out_dir}")
+    print(f"[DONE] salvate {saved} tile -> M1={args.out_mean} | M2={args.out_srf}")
 
 
 if __name__ == "__main__":

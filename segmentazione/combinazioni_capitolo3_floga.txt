@@ -1,0 +1,14 @@
+# Capitolo 3 (livello immagine) - FLOGA - per report_immagine_floga_activefire.py
+# Una riga per backbone:   nome   cartella con 0.1.csv e 0.1_patches.csv del TEST
+# Percorsi = REGISTRY di patchcore_segmentation_masks.py (i risultati di TEST gia' usati in tesi).
+# Righe con # = ignorate; combinazioni con file mancanti = [SKIP].
+hyperfree_frozen      /data/datasets/ndepalma/patchcore/results/hyperfree/baseline_hyperfree_floga/random
+hyperfree_finetuned   /data/datasets/ndepalma/hyperfree/PatchCore/results/floga_semisupervised_hyperfree/random
+copernicus_frozen     /data/datasets/ndepalma/patchcore/results/copernicusfm/baseline_copernicus_floga/random
+copernicus_finetuned  /data/datasets/ndepalma/patchcore/results/finetuned_copernicus_margin100/random
+universat_frozen      /data/datasets/ndepalma/patchcore/results/universat_frozen/random
+universat_finetuned   /data/datasets/ndepalma/patchcore/results/universat_finetuned/random
+anysat_frozen         /home/ndepalma/anysat_results/flogatest_anysat_baseline/random
+anysat_finetuned      /home/ndepalma/anysat_results/flogatest_anysat_finetuning/random
+# anysat_finetuned "balanced" (calibrazione_soglia_validation/rifacimento_anysat_balanced/results_test/...)
+# ha nel TEST solo le POST anomale: a livello immagine non serve (lo script la salterebbe).

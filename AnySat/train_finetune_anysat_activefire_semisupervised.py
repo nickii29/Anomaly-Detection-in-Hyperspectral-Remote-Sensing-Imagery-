@@ -58,8 +58,12 @@ logging.getLogger("tifffile").setLevel(logging.ERROR)
 
 # Local modules (reuse the Phase-1 backbone wrapper and config/norm helpers)
 from config import build_config
+# [MOD-GRID] patch size calcolata dalla griglia nativa richiesta (--grid)
+from config import patch_size_for_grid
 from model import build_image_encoder, _to_channel_first
 from norm_stats import get_s2_norm_stats
+# [MOD-L8] import del builder condiviso
+from modality_input import builder_from_config
 
 # ============================
 #  IMPORT PATCHCORE MODULES
@@ -140,16 +144,37 @@ class ActiveFireAnySatDataset(Dataset):
         s2_std: List[float],
         placeholder_doy: int = 120,
         only_label: int | None = None,
+        band_map: Tuple[int, ...] = FLOGA_TO_S2_BAND_MAP,
+        n_input_bands: int = 10,
+        neutral_fill_slots: Tuple[int, ...] | None = None,
+        # [MOD-L8] NUOVO parametro builder (None = percorso s2 di prima)
+        builder=None,
     ) -> None:
+        """
+        band_map / n_input_bands: default = ActiveFire originale (10 bande
+        Landsat, mappa FLOGA_TO_S2_BAND_MAP) per NON cambiare il comportamento
+        esistente. Per ActiveFire_baby (3 bande reali) passare esplicitamente
+        band_map=(2,2,2,2,2,2,2,2,1,0), n_input_bands=3 (stessi valori del
+        preset 'activefire_baby_pairs' in config.py).
+        """
         self.data_root = data_root
         self.img_size = img_size
         self.placeholder_doy = placeholder_doy
         self.samples: List[Tuple[str, str, int]] = []
+        self.n_input_bands = n_input_bands
 
         # Normalisation buffers, shaped [10,1,1] for broadcasting on [10,H,W]
         self.s2_mean = torch.tensor(s2_mean, dtype=torch.float32).view(-1, 1, 1)
         self.s2_std = torch.tensor(s2_std, dtype=torch.float32).view(-1, 1, 1)
-        self.band_map = torch.tensor(self.FLOGA_TO_S2_BAND_MAP, dtype=torch.long)
+        self.band_map = torch.tensor(band_map, dtype=torch.long)
+        # band_fill_mode="mean": slot finti riempiti con la media di canale
+        # (-> ~0 dopo la normalizzazione), IDENTICO a dataloader.py
+        # (_permute_bands_9_to_10). None = "duplicate" = comportamento di prima.
+        self.neutral_fill_slots = tuple(neutral_fill_slots) if neutral_fill_slots else ()
+        # [MOD-L8] salva il builder
+        # Modalita' nativa (es. 'l8'): preprocessing delegato al builder
+        # condiviso con dataloader.py (modality_input.py). None = percorso s2.
+        self.builder = builder
 
         with csv_path.open("r", newline="") as f:
             reader = csv.DictReader(f)
@@ -185,9 +210,17 @@ class ActiveFireAnySatDataset(Dataset):
             array = np.moveaxis(array, 0, -1)
         tensor = torch.from_numpy(array).permute(2, 0, 1).float()  # [C, H, W]
 
-        if tensor.ndim != 3 or tensor.shape[0] != 10:
-            print(f"[WARN] Invalid shape for {path}: {tuple(tensor.shape)}")
+        if tensor.ndim != 3 or tensor.shape[0] != self.n_input_bands:
+            print(f"[WARN] Invalid shape for {path}: {tuple(tensor.shape)} "
+                  f"(expected {self.n_input_bands} bands)")
             return self.__getitem__((index + 1) % len(self.samples))
+
+        if self.builder is not None:
+            # [MOD-L8] percorso l8: preprocessing nel builder
+            sample = self.builder(tensor)
+            sample["label"] = torch.tensor(label, dtype=torch.long)
+            sample["path"] = str(path)
+            return sample
 
         # Resize to img_size (bilinear), same as Copernicus
         tensor = resize(
@@ -198,6 +231,11 @@ class ActiveFireAnySatDataset(Dataset):
 
         # (1a) Reorder + pad 9 → 10 bands to AnySat S2 layout
         tensor = tensor[self.band_map]  # [10, H, W]
+        # (1a-bis) band_fill_mode="mean": sovrascrive gli slot finti con la
+        # media di canale PRIMA della normalizzazione (stesso ordine di
+        # dataloader.py), cosi' training ed estrazione vedono lo stesso input.
+        for slot in self.neutral_fill_slots:
+            tensor[slot] = self.s2_mean.view(-1)[slot]
 
         # (1b) Normalise with S2 mean/std (NOT min-max — AnySat was pretrained
         #      on (x - mean) / std normalised Sentinel-2)
@@ -231,6 +269,48 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-root", type=str, default=str(default_data_root))
     parser.add_argument("--splits-root", type=str, default=str(default_splits_root))
+    parser.add_argument("--dataset-preset", type=str, default="activefire_pairs",
+                        choices=["activefire_pairs", "activefire_baby_pairs",
+                                 # [MOD-L8] aggiunti i preset activefire_baby_l8 / activefire_l8
+                                 "activefire_baby_l8", "activefire_baby_l8_hwc",
+                                 "activefire_l8",
+                                 # [MOD-3B] ActiveFire grande a 3 bande (B7, B6, B5)
+                                 "activefire_3b_pairs", "activefire_3b_l8",
+                                 # [MOD-8B] ActiveFire geomatched a 8 bande
+                                 "activefire_geo8b_l8"],
+                        help="Preset da config.py: sceglie n_input_bands, "
+                             "band_map e s2_mean/s2_std. Default = comportamento "
+                             "originale (ActiveFire 10-bande Landsat). Per "
+                             "ActiveFire_baby (3 bande reali) usare "
+                             "'activefire_baby_pairs' e ricordarsi di passare "
+                             "anche --data-root/--splits-root coerenti "
+                             "(new_split_activefire_baby).")
+
+    parser.add_argument("--band-fill-mode", type=str, default=None,
+                        choices=["duplicate", "mean"],
+                        help="Come riempire gli slot S2 senza banda reale "
+                             "(solo activefire_baby_pairs). Default: il valore "
+                             "in config.py ('duplicate' = comportamento di prima). "
+                             "'mean' = slot finti a ~0 dopo la normalizzazione. "
+                             "Usare lo STESSO valore anche in main.py.")
+
+    # [MOD-L8] NUOVE opzioni CLI --missing-band-fill / --resize-policy
+    parser.add_argument("--missing-band-fill", type=str, default=None,
+                        choices=["mask", "zero"],
+                        help="Solo preset a modalita' nativa (activefire_baby_l8): "
+                             "come trattare gli slot senza banda reale. Default: "
+                             "config.py ('mask' = meccanismo ufficiale AnySat). "
+                             "Usare lo STESSO valore anche in main.py.")
+    # [MOD-L8] griglia di uscita delle feature patch (es. 4 come Copernicus-FM);
+    # usata anche dalla validazione SubspaceAD durante il training.
+    parser.add_argument("--output-grid", type=int, default=None,
+                        help="Media le feature patch fino a GxG. Default: nessuna media.")
+    parser.add_argument("--resize-policy", type=str, default=None,
+                        choices=["native_gsd", "fixed"],
+                        help="Solo preset a modalita' nativa: 'native_gsd' "
+                             "(default del preset) ricampiona alla GSD che AnySat "
+                             "assume per la modalita' (l8: 10 m/px); 'fixed' usa "
+                             "--img-size (GSD non coerente, solo per test/memoria).")
 
     parser.add_argument("--train-csv", type=str, default="images_train_semisupervised.csv")
     parser.add_argument("--val-csv", type=str, default="images_val_semisupervised.csv")
@@ -247,12 +327,26 @@ def parse_args() -> argparse.Namespace:
     )
 
     # ---- AnySat-specific knobs ----
-    parser.add_argument("--patch-size-m", type=int, default=160,
-                        help="AnySat patch size in METRES (multiple of 10).")
-    parser.add_argument("--img-size", type=int, default=512,
-                        help="Spatial size (px) tiles are resized to.")
-    parser.add_argument("--output-modality", type=str, default="s2",
-                        help="Modality driving the dense sub-patch grid.")
+    # [MOD-L8] default None: preso dal preset (l8: 240) o 160 come prima
+    parser.add_argument("--patch-size-m", type=int, default=None,
+                        help="AnySat patch size in METRES (multiple of 10). "
+                             "Default: 160, oppure il valore del preset se a "
+                             "modalita' nativa (activefire_baby_l8: 240).")
+    # [MOD-GRID] default None: 512 come prima, ma con --grid si usa l'img_size
+    # del preset (128), lo stesso di main.py.
+    parser.add_argument("--img-size", type=int, default=None,
+                        help="Spatial size (px) tiles are resized to. Default: 512 "
+                             "(come prima); con --grid l'img_size del preset (128).")
+    # [MOD-GRID] griglia NATIVA GxG ottenuta cambiando la patch size
+    parser.add_argument("--grid", type=int, default=None,
+                        help="[MOD-GRID] Griglia NATIVA delle feature patch (es. 4 -> 4x4): "
+                             "patch_size_m = img_size * 10 m / G (128 px -> 320 m). "
+                             "Usare lo STESSO --grid in main.py per estrarre con il "
+                             "checkpoint. Default: nessuno (patch come prima).")
+    # [MOD-L8] default None: modalita' del preset
+    parser.add_argument("--output-modality", type=str, default=None,
+                        help="Modality driving the dense sub-patch grid. "
+                             "Default: la modalita' del preset (s2 / l8).")
     parser.add_argument("--unfreeze", type=str, default="proportional",
                         choices=["proportional", "last_block", "last_n",
                                  "projector", "full", "frozen"],
@@ -293,10 +387,16 @@ def parse_args() -> argparse.Namespace:
                         help="Skip the frozen-teacher PatchCore baseline "
                              "computed once before training.")
 
-    # ===== CACHE OPTIONS (UNCHANGED) =====
-    parser.add_argument("--teacher-cache-path", type=str,
-                        default=str(base_dir / "ckpt/activefire_teacher_cache_anysat.pt"),
-                        help="Path to save/load teacher embeddings + center.")
+    # ===== CACHE OPTIONS =====
+    # default=None: se non passato esplicitamente, run_training() lo deriva
+    # dal --dataset-preset (es. ".../ckpt/activefire_baby_pairs_teacher_cache_anysat.pt")
+    # cosi' una cache calcolata per ActiveFire 10-bande non viene MAI
+    # accidentalmente riusata (con --load-teacher-cache) per ActiveFire_baby
+    # (3 bande, mappa diversa) o viceversa: sarebbero feature incoerenti sotto
+    # lo stesso nome file.
+    parser.add_argument("--teacher-cache-path", type=str, default=None,
+                        help="Path to save/load teacher embeddings + center. "
+                             "Default: derivato da --dataset-preset (vedi sopra).")
     parser.add_argument("--load-teacher-cache", action="store_true")
     parser.add_argument("--save-teacher-cache", action="store_true")
 
@@ -343,7 +443,8 @@ def anysat_forward_patch(
     patch_size_m: int,
 ) -> torch.Tensor:
     """Run AnySat in 'patch' mode and return a channel-FIRST map [B, C, H, W]."""
-    raw = encoder.anysat(batch_dev, output="patch", patch_size=patch_size_m)
+    # [MOD-L8] usa forward_anysat (supporta l8_mask)
+    raw = encoder.forward_anysat(batch_dev, "patch", patch_size_m)
     return _to_channel_first(raw)  # [B, C, H, W]
 
 
@@ -354,9 +455,9 @@ def anysat_forward_dense(
     output_modality: str,
 ) -> torch.Tensor:
     """Run AnySat in 'dense' mode and return a channel-FIRST map [B, 2C, H, W]."""
-    raw = encoder.anysat(
-        batch_dev, output="dense",
-        output_modality=output_modality, patch_size=patch_size_m,
+    raw = encoder.forward_anysat(
+        # [MOD-L8] usa forward_anysat
+        batch_dev, "dense", patch_size_m, output_modality=output_modality,
     )
     return _to_channel_first(raw)  # [B, 2C, H, W]
 
@@ -380,9 +481,13 @@ def embedding_from_patch_map(fmap: torch.Tensor) -> torch.Tensor:
 
 def _build_batch_dev(batch: dict, device: torch.device) -> Dict[str, torch.Tensor]:
     """Move the AnySat input tensors to device, dropping non-tensor keys."""
+    # [MOD-L8] batch generico: s2 oppure l8 + l8_dates + l8_mask
+    # Tutti i tensori di input AnySat ('<mod>', '<mod>_dates', '<mod>_mask'),
+    # qualunque sia la modalita'; 'label' e 'path' esclusi.
     return {
-        "s2": batch["s2"].to(device, non_blocking=True),
-        "s2_dates": batch["s2_dates"].to(device, non_blocking=True),
+        k: v.to(device, non_blocking=True)
+        for k, v in batch.items()
+        if torch.is_tensor(v) and k != "label"
     }
 
 
@@ -515,15 +620,20 @@ def freeze_backbone(
         return
 
     if mode == "projector":
-        proj = getattr(model, "projector_s2", None)
+        # [MOD-L8] --unfreeze projector: proiettore della modalita' giusta
+        modality = getattr(encoder.config, "modality", "s2")
+        proj = getattr(model, f"projector_{modality}", None)
         if proj is None:
             raise AttributeError(
-                "projector_s2 not found on AnyModule; check modality name."
+                f"projector_{modality} not found on AnyModule; check modality name."
             )
         for p in proj.parameters():
             p.requires_grad = True
-        n_proj = sum(p.numel() for p in proj.parameters())
-        print(f"[INFO] Unfroze S2 projector only: {n_proj} params.")
+        # pad_parameter resta fisso (e' il valore "banda mancante" del pretraining)
+        if hasattr(proj, "pad_parameter"):
+            proj.pad_parameter.requires_grad = False
+        n_proj = sum(p.numel() for p in proj.parameters() if p.requires_grad)
+        print(f"[INFO] Unfroze {modality} projector only: {n_proj} params.")
         return
 
     raise ValueError(f"Unknown unfreeze mode: '{mode}'")
@@ -542,7 +652,10 @@ def log_first_batch_shapes(
         batch_dev = _build_batch_dev(batch, device)
         with torch.cuda.amp.autocast(enabled=use_amp):
             fmap = anysat_forward_patch(encoder, batch_dev, patch_size_m)
-        print(f"[INFO] First batch s2 shape: {tuple(batch['s2'].shape)}")
+        for k, v in batch.items():
+            if torch.is_tensor(v) and k != "label":
+                # [MOD-L8] stampa tutte le chiavi di input
+                print(f"[INFO] First batch '{k}' shape: {tuple(v.shape)}")
         print(f"[INFO] First batch patch feature map shape: {tuple(fmap.shape)}")
         break
 
@@ -673,9 +786,11 @@ def train_one_epoch(
                 continue
 
             # Subset the AnySat dict tensors along the batch dim
+            # [MOD-L8] subset generico su tutte le chiavi di input
             sub = {
-                "s2": batch["s2"][anom_post_mask_cpu].to(device, non_blocking=True),
-                "s2_dates": batch["s2_dates"][anom_post_mask_cpu].to(device, non_blocking=True),
+                k: v[anom_post_mask_cpu].to(device, non_blocking=True)
+                for k, v in batch.items()
+                if torch.is_tensor(v) and k != "label"
             }
             with torch.cuda.amp.autocast(enabled=use_amp):
                 fmap = anysat_forward_patch(student, sub, patch_size_m)
@@ -947,7 +1062,12 @@ def evaluate_subspacead(
         cov += (x_centered.T.double() @ x_centered.double())
     cov = (cov / (n_patches - 1)).float()
 
-    L, V = torch.linalg.eigh(cov)
+    # eigh calcolato su CPU (non su GPU/cusolver): su urania (driver 470 /
+    # CUDA 11.4) cusolverDnCreate falliva con CUSOLVER_STATUS_INTERNAL_ERROR.
+    # cov e' solo C_dim x C_dim (768x768): su CPU costa millisecondi, stesso
+    # dtype float32 di prima -> risultato equivalente. Poi si torna su device.
+    L, V = torch.linalg.eigh(cov.cpu())
+    L, V = L.to(device), V.to(device)
     L, idx = torch.sort(L, descending=True)
     V = V[:, idx]
     explained_variance = torch.cumsum(L, dim=0) / torch.sum(L)
@@ -986,6 +1106,24 @@ def evaluate_subspacead(
 # =============================================================================
 #  ORCHESTRATION — model construction CHANGED (torch.hub), flow UNCHANGED
 # =============================================================================
+def _check_teacher_cache_patch(data, cache_path, patch_size_m, legacy_patch_size_m=None):
+    """[MOD-GRID] Non riusare una teacher cache calcolata con un'altra patch size.
+
+    Le embedding del teacher (media dei token di patch) dipendono dalla patch:
+    ricaricare quella della griglia 8x8 in un run 4x4 non darebbe errori ma
+    falserebbe in silenzio center e distillation. Le cache salvate prima di
+    questa modifica non hanno 'patch_size_m': si assume legacy_patch_size_m
+    (None = non controllabile, nessun blocco).
+    """
+    cached = data.get("patch_size_m", legacy_patch_size_m) if isinstance(data, dict) else None
+    if cached is not None and int(cached) != int(patch_size_m):
+        raise SystemExit(
+            f"[ERRORE] [MOD-GRID] la teacher cache {cache_path} e' stata calcolata con "
+            f"patch_size_m={cached} m, ma questo run usa patch_size_m={patch_size_m} m. "
+            f"Togli --load-teacher-cache (viene ricalcolata) oppure passa un altro "
+            f"--teacher-cache-path.")
+
+
 def run_training(args: argparse.Namespace, batch_size: int) -> None:
     device = select_device(args.device)
     set_global_seed(args.seed)
@@ -995,11 +1133,70 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     train_csv = resolve_csv_path(args.train_csv, splits_root)
     val_csv = resolve_csv_path(args.val_csv, splits_root)
 
-    # S2 normalisation stats: dalla config activefire_pairs (calcolate su
-    # ActiveFire train), sovrascrivibili con --s2-mean/--s2-std.
-    _af_cfg = build_config("activefire_pairs")
+    # S2 normalisation stats + band_map/n_input_bands: dal preset scelto via
+    # --dataset-preset (default 'activefire_pairs' = comportamento originale,
+    # 10 bande Landsat). Per ActiveFire_baby passare
+    # --dataset-preset activefire_baby_pairs (3 bande reali, mappa dedicata).
+    # Stats sovrascrivibili con --s2-mean/--s2-std.
+    _af_cfg = build_config(args.dataset_preset)
+    # [MOD-L8] gestione preset nativo (patch size, output modality, fill, resize)
+    modality = _af_cfg.modality
+    native = modality != "s2"
+    # [MOD-GRID] --img-size non passato: 512 come prima; con --grid si usa
+    # l'img_size del preset (128, lo stesso di main.py), cosi' training ed
+    # estrazione hanno la stessa geometria e la stessa patch.
+    if args.img_size is None:
+        args.img_size = _af_cfg.img_size if args.grid is not None else 512
+    # [MOD-GRID] patch size dalla griglia nativa richiesta. Idempotente: in
+    # caso di OOM main() richiama run_training con gli stessi args.
+    if args.grid is not None:
+        if native and args.resize_policy:
+            _af_cfg.resize_policy = args.resize_policy
+        _af_cfg.img_size = args.img_size
+        ps_grid = patch_size_for_grid(_af_cfg, args.grid)
+        if args.patch_size_m is not None and int(args.patch_size_m) != ps_grid:
+            raise SystemExit(
+                f"[ERRORE] [MOD-GRID] --grid {args.grid} richiede patch_size_m={ps_grid} m "
+                f"ma e' stato passato --patch-size-m {args.patch_size_m}: usane uno solo.")
+        args.patch_size_m = ps_grid
+        print(f"[INFO] [MOD-GRID] --grid {args.grid} -> patch_size_m = {ps_grid} m "
+              f"(img_size {args.img_size} px)")
+    # patch size / output modality: CLI > preset nativo > vecchio default
+    if args.patch_size_m is None:
+        args.patch_size_m = _af_cfg.patch_size_m if native else 160
+    if args.output_modality is None:
+        args.output_modality = modality
+    if native:
+        if args.missing_band_fill:
+            _af_cfg.missing_band_fill = args.missing_band_fill
+        if args.resize_policy:
+            _af_cfg.resize_policy = args.resize_policy
+        _af_cfg.img_size = args.img_size
+        _af_cfg.patch_size_m = args.patch_size_m
+        if args.output_grid:
+            _af_cfg.output_pool_grid = args.output_grid
     s2_mean, s2_std = get_s2_norm_stats(
         args.s2_mean or _af_cfg.s2_mean, args.s2_std or _af_cfg.s2_std)
+    band_map = _af_cfg.floga_to_s2_band_map
+    n_input_bands = _af_cfg.n_input_bands
+    band_fill_mode = args.band_fill_mode or _af_cfg.band_fill_mode
+    fill_slots = (tuple(_af_cfg.neutral_fill_slots)
+                  if band_fill_mode == "mean" and _af_cfg.neutral_fill_slots
+                  else None)
+    if band_fill_mode == "mean" and not fill_slots:
+        raise ValueError(f"band_fill_mode='mean' ma il preset "
+                         f"'{args.dataset_preset}' non ha neutral_fill_slots.")
+    # [MOD-L8] costruzione del builder per l8
+    builder = None
+    if native:
+        builder = builder_from_config(_af_cfg)
+        print(f"[INFO] dataset_preset='{args.dataset_preset}' -> {builder.describe()}")
+        if _af_cfg.resize_policy == "native_gsd":
+            print("[INFO] resize_policy='native_gsd': --img-size ignorato.")
+    else:
+        print(f"[INFO] dataset_preset='{args.dataset_preset}' -> "
+              f"n_input_bands={n_input_bands}, band_map={band_map}, "
+              f"band_fill_mode={band_fill_mode}, neutral_fill_slots={fill_slots}")
 
     img_size = args.img_size
     patch_size_m = args.patch_size_m
@@ -1008,10 +1205,15 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     full_train_dataset = ActiveFireAnySatDataset(
         csv_path=train_csv, data_root=data_root, img_size=img_size,
         s2_mean=s2_mean, s2_std=s2_std, only_label=None,
+        band_map=band_map, n_input_bands=n_input_bands,
+        # [MOD-L8] passa il builder ai dataset
+        neutral_fill_slots=fill_slots, builder=builder,
     )
     val_dataset = ActiveFireAnySatDataset(
         csv_path=val_csv, data_root=data_root, img_size=img_size,
         s2_mean=s2_mean, s2_std=s2_std, only_label=None,
+        band_map=band_map, n_input_bands=n_input_bands,
+        neutral_fill_slots=fill_slots, builder=builder,
     )
 
     pin_memory = device.type == "cuda"
@@ -1026,12 +1228,33 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
 
     # ---- (3) Teacher & student via torch.hub (NO .pth checkpoint) ----
     # build_image_encoder loads AnySat pretrained weights from torch.hub.
-    config = build_config("activefire_pairs")
+    # [MOD-L8] per l8 il modello usa lo stesso config del builder
+    config = _af_cfg if native else build_config(args.dataset_preset)
     config.patch_size_m = patch_size_m
     config.img_size = img_size
     config.output_modality = args.output_modality
+    # [MOD-GRID] con --grid model.py controlla a ogni forward che la griglia
+    # sia davvero GxG (None = nessun controllo, come prima)
+    config.patch_grid = args.grid
     # We do per-mode forwards manually here, so the wrapper's extract_modes
     # is irrelevant during fine-tuning.
+
+    # SAFETY CHECK (coerenza): sia teacher che student vengono costruiti da
+    # QUESTO stesso config, quindi condividono config.local_ckpt. Il teacher
+    # deve essere l'AnySat PRETRAINED "pulito" (non un checkpoint gia'
+    # finetunato), altrimenti si finetuna sopra un fine-tuning precedente e
+    # il 'teacher' non e' piu' un baseline frozen valido. Se local_ckpt e'
+    # valorizzato in config.py, viene stampato qui esplicitamente: controlla
+    # che sia None (o il checkpoint AnySat.pth pretrained) prima di lanciare.
+    if config.local_ckpt is not None:
+        print(f"[WARN] config.local_ckpt = {config.local_ckpt!r} — sia teacher "
+              f"che student partiranno da QUESTO checkpoint, non dal pretrained "
+              f"AnySat via torch.hub. Se non e' voluto (es. e' rimasto puntato "
+              f"a un checkpoint gia' finetunato), imposta local_ckpt=None in "
+              f"config.py prima di rilanciare.")
+    else:
+        print("[INFO] config.local_ckpt = None -> teacher e student caricano "
+              "i pesi pretrained AnySat via torch.hub (comportamento atteso).")
 
     teacher = build_image_encoder(config)
     teacher.to(device)
@@ -1072,10 +1295,33 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     log_first_batch_shapes(full_train_loader, student, device, use_amp, patch_size_m)
 
     # ---- Teacher cache + center ----
-    cache_path = Path(args.teacher_cache_path)
+    if args.teacher_cache_path is not None:
+        cache_path = Path(args.teacher_cache_path)
+    else:
+        base_dir = Path(__file__).resolve().parent
+        # Nome dipendente anche dal band_fill_mode: una cache "duplicate" non
+        # deve MAI essere riusata per "mean" (input diverso -> teacher diverso).
+        if native:
+            # [MOD-L8] nome cache teacher distinto per l8
+            fill_tag = (f"_{_af_cfg.missing_band_fill}_{_af_cfg.resize_policy}"
+                        + (f"{img_size}" if _af_cfg.resize_policy == "fixed" else "")
+                        + f"_p{patch_size_m}")
+        else:
+            fill_tag = "" if band_fill_mode == "duplicate" else f"_fill{band_fill_mode}"
+            # [MOD-GRID] patch diversa dai 160 m storici -> nome diverso, cosi'
+            # la cache della griglia 8x8 non viene ricaricata per sbaglio.
+            # Con 160 m il nome resta quello di prima (cache gia' salvate valide).
+            if int(patch_size_m) != 160:
+                fill_tag += f"_p{patch_size_m}"
+        cache_path = base_dir / f"ckpt/{args.dataset_preset}{fill_tag}_teacher_cache_anysat.pt"
+    print(f"[INFO] teacher_cache_path = {cache_path}")
     if args.load_teacher_cache and cache_path.exists():
         print(f"[INFO] Loading teacher cache from {cache_path}")
         data = torch.load(cache_path, map_location="cpu")
+        # [MOD-GRID] le cache vecchie non hanno 'patch_size_m': per s2 erano
+        # tutte a 160 m; per l8 la patch e' gia' nel nome del file.
+        _check_teacher_cache_patch(data, cache_path, patch_size_m,
+                                   legacy_patch_size_m=None if native else 160)
         teacher_cache = data["cache"]
         center_cpu = data["center"]
     else:
@@ -1087,7 +1333,9 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         if args.save_teacher_cache:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             print(f"[INFO] Saving teacher cache to {cache_path}")
-            torch.save({"cache": teacher_cache, "center": center_cpu}, cache_path)
+            # [MOD-GRID] salvo anche la patch size, per il controllo al reload
+            torch.save({"cache": teacher_cache, "center": center_cpu,
+                        "patch_size_m": patch_size_m, "img_size": img_size}, cache_path)
 
     center = center_cpu.to(device)
 
@@ -1098,6 +1346,8 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         train_dataset = ActiveFireAnySatDataset(
             csv_path=train_csv, data_root=data_root, img_size=img_size,
             s2_mean=s2_mean, s2_std=s2_std, only_label=1,
+            band_map=band_map, n_input_bands=n_input_bands,
+            neutral_fill_slots=fill_slots, builder=builder,
         )
     else:
         print("[INFO] Full loss mode: normals + anomalies.")
@@ -1213,11 +1463,39 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         )
         print(f"[Epoch {epoch + 1}] Confusion matrix: {metrics['confusion_matrix']}")
 
-    print(f"[INFO] Best checkpoint saved to {best_path} (PatchCore AUROC = {best_auroc:.4f})")
+    print(f"[INFO] Best checkpoint saved to {best_path} (SubspaceAD val AUROC = {best_auroc:.4f})")
+
+
+def _check_3b_args(args: argparse.Namespace) -> None:
+    """[MOD-3B] Preset a 3 bande di ActiveFire grande: niente default pericolosi.
+
+    - --out-ckpt-dir deve essere una cartella NUOVA: il best.pt si chiama sempre
+      anysat_activefire_semisupervised_best.pt e nella cartella di default
+      (AnySat/ckpt) c'e' quello di ActiveFire a 10 bande.
+    - --data-root / --splits-root devono essere la cartella del preset
+      (new_split_activefire_3b): con i default (10 bande) ogni tile verrebbe
+      scartato per numero di bande sbagliato.
+    """
+    # [MOD-8B] stessi controlli per il geomatched a 8 bande
+    if not args.dataset_preset.startswith(("activefire_3b", "activefire_geo8b")):
+        return
+    data_dir = Path(build_config(args.dataset_preset).data_dir).resolve()
+    errors = []
+    default_ckpt = (Path(__file__).resolve().parent / "ckpt").resolve()
+    if Path(args.out_ckpt_dir).resolve() == default_ckpt:
+        errors.append(f"--out-ckpt-dir e' la cartella di default ({default_ckpt}), dove "
+                      f"c'e' il best.pt di ActiveFire a 10 bande: passane una nuova")
+    for flag in ("data_root", "splits_root"):
+        if Path(getattr(args, flag)).resolve() != data_dir:
+            errors.append(f"--{flag.replace('_', '-')} {getattr(args, flag)}: il preset "
+                          f"'{args.dataset_preset}' legge {data_dir}")
+    if errors:
+        raise SystemExit("[ERRORE] [MOD-3B]\n  - " + "\n  - ".join(errors))
 
 
 def main() -> None:
     args = parse_args()
+    _check_3b_args(args)  # [MOD-3B]
     batch_size = args.batch_size
     while True:
         try:
@@ -1260,4 +1538,47 @@ python3 train_finetune_anysat_floga_semisupervised.py
 --unfreeze proportional
 --load-teacher-cache
 --no-teacher-baseline
+
+python3 train_finetune_anysat_activefire_semisupervised.py \
+--dataset-preset activefire_baby_pairs \
+--data-root /data/datasets/ndepalma/new_split_activefire_baby \
+--splits-root /data/datasets/ndepalma/new_split_activefire_baby \
+--out-ckpt-dir /home/ndepalma/anysat_ckpt_baby \
+--img-size 128 --patch-size-m 160 \
+--batch-size 16 --min-batch-size 4 \
+--num-workers 8 \
+--lr 1e-4 --weight-decay 1e-4 \
+--epochs 10 \
+--lambda-center 1.0 --lambda-distill 0.1 \
+--lambda-anom 2.0 --anom-margin 4.0 \
+--unfreeze proportional
+# NOTA: niente --load-teacher-cache qui alla prima run (la cache non esiste
+# ancora per questo preset); --teacher-cache-path non passato -> derivato
+# automaticamente come .../ckpt/activefire_baby_pairs_teacher_cache_anysat.pt,
+# quindi non collide MAI con quella (diversa) calcolata per activefire_pairs.
+# Verificare PRIMA di lanciare che config.py abbia local_ckpt=None (vedi
+# [WARN]/[INFO] stampato a inizio run_training): teacher e student devono
+# partire dall'AnySat pretrained pulito, non da un checkpoint gia' finetunato
+# su un altro preset.
+
+# [MOD-L8] NUOVO esempio di lancio
+# --- ActiveFire_baby con la modalita' NATIVA Landsat-8 ('l8') ---
+python3 train_finetune_anysat_activefire_semisupervised.py \
+--dataset-preset activefire_baby_l8 \
+--data-root /data/datasets/ndepalma/new_split_activefire_baby \
+--splits-root /data/datasets/ndepalma/new_split_activefire_baby \
+--out-ckpt-dir /home/ndepalma/anysat_ckpt_baby_l8 \
+--batch-size 4 --min-batch-size 1 \
+--num-workers 8 \
+--lr 1e-4 --weight-decay 1e-4 \
+--epochs 10 \
+--lambda-center 1.0 --lambda-distill 0.1 \
+--lambda-anom 2.0 --anom-margin 4.0 \
+--unfreeze proportional
+# Default del preset: missing_band_fill=mask, resize_policy=native_gsd
+# (tile 30 m -> 10 m/px, es. 256 -> 768 px), patch_size_m=240 (32x32 patch).
+# --img-size e' ignorato con native_gsd. Se la VRAM non basta:
+#   --resize-policy fixed --img-size 384   (GSD NON coerente, viene stampato un WARN)
+# Estrazione feature con lo stesso input:
+#   python3 main.py --dataset activefire_baby_l8 --checkpoint-path <best.pt> --output-dir <dir>
 """

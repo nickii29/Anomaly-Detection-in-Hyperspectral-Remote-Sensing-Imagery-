@@ -37,6 +37,8 @@ from torchvision.transforms.functional import InterpolationMode, resize
 
 from config import BackboneConfig
 from norm_stats import get_s2_norm_stats
+# [MOD-L8] import del builder condiviso
+from modality_input import builder_from_config
 
 
 class AnySatDataset(TorchDataset):
@@ -49,7 +51,17 @@ class AnySatDataset(TorchDataset):
         # --- discover file list ---------------------------------------------
         if self.dataset_type == "floga":
             self.image_paths: List[Path] = self._gather_floga_paths()
-        elif self.dataset_type == "activefire_pairs":
+        # [MOD-L8] aggiunti activefire_baby_l8 e activefire_l8 alla lista
+        # [MOD-3B] + activefire_3b_pairs / activefire_3b_l8 (stesso formato)
+        elif self.dataset_type in ("activefire_pairs", "activefire_baby_pairs",
+                                   "activefire_baby_l8", "activefire_baby_l8_hwc",
+                                   "activefire_l8",
+                                   "activefire_3b_pairs", "activefire_3b_l8",
+                                   "activefire_geo8b_l8"):  # [MOD-8B] stesso formato
+            # Stesso formato di CSV/cartelle FLOGA-style per entrambi i preset
+            # (activefire_pairs = 10 bande Landsat; activefire_baby_pairs = 3
+            # bande SWIR2/SWIR1/NIR). Cambia solo cosa c'e' scritto in
+            # config.py (n_input_bands, band_map, paths), non il gathering.
             self.image_paths = self._gather_activefire_paths()
         elif self.dataset_type in ("flogapre", "flogapost"):
             if config.data_dir is None:
@@ -61,10 +73,33 @@ class AnySatDataset(TorchDataset):
                 f"AnySat backbone. Add a branch in AnySatDataset.__init__."
             )
 
+        # [MOD-L8] --skip-existing di main.py: salta i tile gia' estratti
+        # (riprendere un'estrazione interrotta o dividerla su piu' GPU).
+        skip_dir = getattr(config, "skip_existing_dir", None)
+        if skip_dir is not None:
+            before = len(self.image_paths)
+            self.image_paths = [p for p in self.image_paths
+                                if not (Path(skip_dir) / f"{p.stem}.pt").is_file()]
+            print(f"[INFO] skip-existing: {before - len(self.image_paths)} tile gia' "
+                  f"estratti in {skip_dir}, ne restano {len(self.image_paths)}")
+            if not self.image_paths:
+                print("[INFO] Niente da fare: tutti i tile sono gia' estratti.")
+                raise SystemExit(0)
+
         if not self.image_paths:
             raise FileNotFoundError(
                 f"No image files discovered for dataset '{config.dataset_type}'"
             )
+
+        # [MOD-L8] se modality != s2 usa il builder (e salta la parte s2)
+        # --- modalita' nativa (es. 'l8'): tutto il preprocessing e' nel
+        #     builder condiviso con lo script di training; il percorso s2
+        #     sotto resta invariato.
+        self.builder = None
+        if getattr(config, "modality", "s2") != "s2":
+            self.builder = builder_from_config(config)
+            print(f"[INFO] Input AnySat: {self.builder.describe()}")
+            return
 
         # --- normalisation stats (10-channel S2) ----------------------------
         mean, std = get_s2_norm_stats(config.s2_mean, config.s2_std)
@@ -130,7 +165,12 @@ class AnySatDataset(TorchDataset):
         """Collect ActiveFire .tif files from the FLOGA-style split CSV.
 
         path = data_dir / folder / f"{sample_name}.tif"
-        (folder = ActiveFire_PRE / ActiveFire_POST)
+        (folder = ActiveFire_PRE / ActiveFire_POST, oppure
+         ActiveFire_baby_PRE / ActiveFire_baby_POST per il preset baby)
+
+        Usata sia da "activefire_pairs" (10 bande) sia da
+        "activefire_baby_pairs" (3 bande): il CSV/i path cambiano solo
+        tramite config.data_dir / config.images_csv, la logica e' identica.
         """
         cfg = self.config
         if cfg.images_csv is None:
@@ -180,15 +220,28 @@ class AnySatDataset(TorchDataset):
         return tensor
 
     def _permute_bands_9_to_10(self, tensor: torch.Tensor) -> torch.Tensor:
-        """Reorder FLOGA bands to AnySat S2 order (9 → 10 channels).
+        """Reorder/duplicate real bands into AnySat's fixed 10-slot S2 layout.
 
-        Input  shape: [9, H, W]  with FLOGA order
-            [B2, B3, B4, B5, B6, B7, B11, B12, B8a]
-        Output shape: [10, H, W] with AnySat S2 order
+        Nonostante il nome (storico, dai tempi di FLOGA 9->10), questo metodo
+        e' generico: legge config.n_input_bands canali reali in ingresso e li
+        rimappa nei 10 slot secondo config.floga_to_s2_band_map (band_map),
+        duplicando dove serve. Usato per FLOGA (9->10), activefire_pairs
+        (10->10 con red-edge duplicate) e activefire_baby_pairs (3->10, con
+        8 slot su 10 duplicati dalla stessa banda NIR: vedi il commento in
+        config.py su quanto questa approssimazione sia piu' grossolana in
+        questo caso).
+
+        Input  shape: [n_input_bands, H, W]
+        Output shape: [10, H, W] con ordine AnySat S2
             [B2, B3, B4, B5, B6, B7, B8, B8a, B11, B12]
 
-        B8 (842nm) is missing in FLOGA: we copy B8a as a first approximation
-        (controlled by config.floga_to_s2_band_map).
+        Se config.band_fill_mode == "mean" e config.neutral_fill_slots non e'
+        vuoto, gli slot in quella lista vengono SOVRASCRITTI con la media di
+        canale (config.s2_mean) invece di tenere la banda reale duplicata: a
+        valle, dopo (x-mean)/std, diventano ~0 (riempimento "neutro") anziche'
+        iniettare una correlazione artificiale forte fra piu' slot identici.
+        Per i preset esistenti (floga, activefire_pairs) neutral_fill_slots e'
+        None di default -> nessun cambio di comportamento.
         """
         if tensor.shape[0] != self.config.n_input_bands:
             raise ValueError(
@@ -196,7 +249,16 @@ class AnySatDataset(TorchDataset):
                 f"{tensor.shape[0]} (path={tensor.shape})"
             )
         # tensor[band_map] picks rows by index, producing a [10, H, W] tensor.
-        return tensor[self.band_map]
+        # Indicizzazione avanzata -> SEMPRE una copia nuova, mai una view sul
+        # tensore originale: e' sicuro modificare "out" in-place qui sotto.
+        out = tensor[self.band_map]
+
+        if self.config.band_fill_mode == "mean" and self.config.neutral_fill_slots:
+            mean_flat = self.s2_mean.view(-1)  # [10]
+            for slot in self.config.neutral_fill_slots:
+                out[slot] = mean_flat[slot]
+
+        return out
 
     def __getitem__(self, index: int) -> Dict[str, torch.Tensor | str]:
         path = self.image_paths[index]
@@ -205,6 +267,12 @@ class AnySatDataset(TorchDataset):
         except Exception as exc:
             print(f"[WARN] Failed reading {path}: {exc!r}")
             return None  # filtered by collate_skip_none
+
+        if self.builder is not None:
+            # [MOD-L8] percorso l8: tutto il preprocessing nel builder
+            sample = self.builder(tensor)
+            sample["path"] = str(path)
+            return sample
 
         # --- (1) Resize to img_size × img_size at S2-native scale -----------
         # FLOGA on disk is at floga_gsd (20 m). To present the tile at AnySat's

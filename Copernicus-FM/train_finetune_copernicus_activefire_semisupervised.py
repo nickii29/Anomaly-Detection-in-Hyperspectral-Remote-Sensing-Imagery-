@@ -94,6 +94,10 @@ class ActiveFireCsvDataset(Dataset):
 
     Reads <data_root>/<folder>/<sample_name>.tif and keeps the first 8 Landsat
     bands (drops thermal B10/B11) to match the 8 no-thermal bands.
+
+    NUOVO: parametrizzato per dataset diversi da activefire_pairs (es.
+    activefire_baby, che ha gia' solo 3 bande native B12/B11/B8A, nessun
+    taglio da fare) tramite dataset_type + keep_first_n_bands.
     """
 
     def __init__(
@@ -102,9 +106,19 @@ class ActiveFireCsvDataset(Dataset):
         data_root: Path,
         img_size: int,
         only_label: int | None = None,
+        # NUOVO: quale entry di SPECTRAL_DATABASE usare per risolvere
+        # wavelengths/bandwidths (vedi _resolve_meta sotto). Default invariato
+        # per non toccare il comportamento su activefire_pairs.
+        dataset_type: str = "activefire_pairs",
+        # NUOVO: quante bande tenere da tensor[: N] in __getitem__. Default 8
+        # = comportamento originale (tensor = tensor[:8]) per activefire_pairs.
+        # None = nessun taglio (activefire_baby e' gia' a 3 bande native).
+        keep_first_n_bands: int | None = 8,
     ) -> None:
         self.data_root = data_root
         self.img_size = img_size
+        self.dataset_type = dataset_type
+        self.keep_first_n_bands = keep_first_n_bands
         self.samples: List[Tuple[str, str, int]] = []
         self.wave_cache: torch.Tensor | None = None
         self.band_cache: torch.Tensor | None = None
@@ -136,7 +150,18 @@ class ActiveFireCsvDataset(Dataset):
             or self.band_cache is None
             or self.cache_channels != channels
         ):
-            wave, band = resolve_wave_bandwidth("activefire_pairs", channels, None, None)
+            # BUG FIX (attivefire_baby): dataset_id era hardcoded a
+            # "activefire_pairs" (8 bande). Per un dataset con un numero di
+            # canali diverso (es. activefire_baby, 3 bande) questo faceva
+            # scattare silenziosamente il fallback in
+            # utils/spectral_meta.py:resolve_wave_bandwidth() - waves_np =
+            # np.linspace(400, 1000, channels) - cioe' wavelength INVENTATI e
+            # fisicamente sbagliati (non i veri B12/B11/B8A a 2200/1610/865nm)
+            # passati al hypernetwork wavelength-conditioned. Ora si usa il
+            # dataset_type effettivo, che risolve alla entry corretta in
+            # SPECTRAL_DATABASE (vedi utils/spectral_meta.py).
+            # wave, band = resolve_wave_bandwidth("activefire_pairs", channels, None, None)
+            wave, band = resolve_wave_bandwidth(self.dataset_type, channels, None, None)
             self.wave_cache = wave
             self.band_cache = band
             self.cache_channels = channels
@@ -158,7 +183,12 @@ class ActiveFireCsvDataset(Dataset):
             array = np.moveaxis(array, 0, -1)
         tensor = torch.from_numpy(array).permute(2, 0, 1).float()
         # keep first 8 bands (drop thermal B10/B11 -> 8 no-thermal bands)
-        tensor = tensor[:8]
+        # tensor = tensor[:8]
+        # NUOVO: parametrizzato con keep_first_n_bands (default 8, invariato
+        # per activefire_pairs). activefire_baby passa None: i .tif hanno
+        # gia' solo le 3 bande native B12/B11/B8A, nessun taglio necessario.
+        if self.keep_first_n_bands is not None:
+            tensor = tensor[: self.keep_first_n_bands]
 
         original_shape = torch.tensor(tensor.shape[-2:], dtype=torch.int)
 
@@ -203,6 +233,17 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-root", type=str, default=str(default_data_root))
     parser.add_argument("--splits-root", type=str, default=str(default_splits_root))
+
+    # NUOVO: quale dataset finetunare (default invariato = activefire_pairs).
+    # Deve esistere un'entry corrispondente in config.py:_DATASET_DEFAULTS e
+    # in utils/spectral_meta.py:SPECTRAL_DATABASE (per i wavelengths). Vedi
+    # blocco di auto-resolve subito dopo parser.parse_args() qui sotto.
+    parser.add_argument(
+        "--dataset-type",
+        type=str,
+        default="activefire_pairs",
+        help="Dataset da finetunare (es. activefire_pairs, activefire_baby).",
+    )
 
     # Use the SEMI-SUPERVISED splits by default
     parser.add_argument("--train-csv", type=str, default="images_train_semisupervised.csv")
@@ -266,7 +307,24 @@ def parse_args() -> argparse.Namespace:
         help="If set, save computed teacher cache to --teacher-cache-path.",
     )
 
-    return parser.parse_args()
+    # return parser.parse_args()
+    # NUOVO: auto-resolve di data-root/splits-root/teacher-cache-path quando
+    # --dataset-type e' diverso da activefire_pairs, SOLO se l'utente non li
+    # ha esplicitamente passati (cioe' sono ancora ai default hardcoded per
+    # activefire_pairs). Stessa logica gia' usata per HyperFree in questa
+    # sessione, cosi' i due backbone restano coerenti tra loro.
+    args = parser.parse_args()
+    if args.dataset_type != "activefire_pairs":
+        _cfg_defaults = build_config(args.dataset_type)
+        if args.data_root == str(default_data_root):
+            args.data_root = str(_cfg_defaults.data_dir)
+        if args.splits_root == str(default_splits_root):
+            args.splits_root = str(_cfg_defaults.data_dir)
+        if args.teacher_cache_path == str(base_dir / "ckpt/activefire_teacher_cache_semisupervised.pt"):
+            args.teacher_cache_path = str(
+                base_dir / f"ckpt/{args.dataset_type}_teacher_cache_semisupervised.pt"
+            )
+    return args
 
 
 def set_global_seed(seed: int) -> None:
@@ -456,6 +514,28 @@ def log_first_batch_shapes(
         break
 
 
+# ============================================================
+#  LOSS PRECEDENTE (quella usata finora): center-loss + margin-loss
+#  in L2 euclideo, a livello di IMMAGINE (embedding mediato su tutta
+#  la griglia di patch), + distillation L2 sull'embedding grezzo.
+#  Commentata automaticamente per il test della nuova loss
+#  coseno/InfoNCE (vedi blocco "NUOVA LOSS" subito sotto).
+#  PER RIPRISTINARE QUESTA VERSIONE: cancella il blocco "NUOVA LOSS"
+#  qui sotto e rimuovi le due righe con ''' (apertura/chiusura) che
+#  racchiudono questo blocco, cosi' questo codice torna attivo.
+#
+# RIATTIVATA (NdA): questa e' la stessa identica formula di loss
+# (center + margin in L2 euclideo grezzo + distillation L2) gia'
+# usata in HyperFree (train_finetune_hyperfree_activefire_semisupervised.py,
+# verificato riga per riga in questa sessione) e per cui la convenzione
+# anom_margin=100 e' calibrata (vedi ckpt_matteo_margin100/ e il docx:
+# "margin fissato per backbone: 1,3 per HyperFree, 100,0 per Copernicus-FM").
+# La loss coseno/InfoNCE sotto era solo un test, mai portata su HyperFree:
+# per confrontare i due backbone sulla stessa formula di loss va usata
+# QUESTA versione, non quella nuova. Rimane cosi' finche' non decidete
+# diversamente.
+# ============================================================
+# '''
 def gradient_sanity_check(
     student: torch.nn.Module,
     loader: DataLoader,
@@ -695,6 +775,266 @@ def train_one_epoch(
         num_batches += 1
 
     return running_loss / max(num_batches, 1)
+# '''
+
+# ============================================================
+#  NUOVA LOSS (test) — center-loss + margin-loss L2 euclideo ->
+#  InfoNCE asimmetrico + hinge in spazio coseno. Ancora a livello
+#  di IMMAGINE (stesso embedding mediato da get_embedding()); il
+#  passo successivo, se questo test va bene, e' portarla a livello
+#  di patch.
+#  Per tornare alla loss precedente: cancella questo blocco intero
+#  e decommenta il blocco sopra (rimuovi le due righe con ''').
+#  NEW_LOSS_TEMPERATURE e' l'unico iperparametro nuovo, non esposto
+#  da CLI di proposito per un test rapido: modificalo qui per
+#  provare altri valori (range ragionevole: 0.05 - 0.2).
+#
+# DISATTIVATA (NdA): formula diversa da quella usata in HyperFree
+# (coseno/InfoNCE normalizzato invece di L2 euclideo grezzo) e non
+# calibrata per anom_margin=100 (qui la distanza coseno e' limitata a
+# [0,2], quindi un margin=100 satura il termine e non da' segnale utile).
+# Blocco lasciato qui per riprenderlo in futuro se si vuole testare
+# davvero questa formula (richiede pero' un margin coerente, es. 0.x-2,
+# e la stessa modifica andrebbe portata anche su HyperFree per restare
+# confrontabili). Per riattivarla: rimuovi le due righe con '''
+# (apertura/chiusura) subito sotto/sopra.
+# ============================================================
+'''
+NEW_LOSS_TEMPERATURE = 0.1
+
+
+def _l2n(x: torch.Tensor, dim: int = -1, eps: float = 1e-8) -> torch.Tensor:
+    """L2-normalize lungo `dim` (robusto a vettori nulli)."""
+    return x / (x.norm(dim=dim, keepdim=True) + eps)
+
+
+def gradient_sanity_check(
+    student: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    center: torch.Tensor,
+    teacher_cache: Dict[str, torch.Tensor],
+    use_amp: bool,
+    lambda_center: float,
+    lambda_distill: float,
+    lambda_anom: float,
+    anom_margin: float,
+) -> None:
+    print("[INFO] Running gradient sanity check (single batch, NEW cosine/InfoNCE loss).")
+
+    student.train()
+
+    batch = None
+    for batch in loader:
+        if batch is not None:
+            break
+    if batch is None:
+        raise RuntimeError("Gradient sanity check failed: empty training loader.")
+
+    images = batch["image"].to(device, non_blocking=True)
+    meta_info = batch["meta_info"].to(device, non_blocking=True)
+    wavelengths = batch["wavelengths"].to(device, non_blocking=True)
+    bandwidth = batch["bandwidth"].to(device, non_blocking=True)
+    labels = batch["label"].to(device, non_blocking=True)
+    paths = batch["path"]
+
+    lambda_center_eff = lambda_center
+    lambda_distill_eff = lambda_distill
+    if lambda_center_eff == 0.0 and lambda_distill_eff == 0.0:
+        lambda_distill_eff = 1.0
+        print(
+            "[WARN] lambda_center and lambda_distill are 0; "
+            "using lambda_distill=1.0 for gradient sanity check."
+        )
+
+    student.zero_grad(set_to_none=True)
+    center_n = _l2n(center.to(device).float())
+
+    with torch.set_grad_enabled(True):
+        with torch.cuda.amp.autocast(enabled=use_amp):
+            z_teacher = torch.stack([teacher_cache[p] for p in paths]).to(device)
+
+            student_features = student(images, meta_info, wavelengths, bandwidth)
+            z_student = get_embedding(student_features).float()
+
+            normal_mask = (labels == 0)
+            anom_mask = (labels == 1)
+
+            z_norm_n = _l2n(z_student[normal_mask]) if normal_mask.any() else None
+            z_anom_n = _l2n(z_student[anom_mask]) if anom_mask.any() else None
+
+            loss_norm = torch.tensor(0.0, device=device)
+            if z_norm_n is not None:
+                sim_pos = (z_norm_n * center_n).sum(dim=1) / NEW_LOSS_TEMPERATURE
+                if z_anom_n is not None:
+                    sim_neg = (z_norm_n @ z_anom_n.t()) / NEW_LOSS_TEMPERATURE
+                    neg_sum = torch.exp(sim_neg).sum(dim=1)
+                else:
+                    neg_sum = torch.zeros_like(sim_pos)
+                denom = torch.exp(sim_pos) + 1.0 + neg_sum
+                loss_norm = -(sim_pos - torch.log(denom)).mean()
+
+            loss_anom = torch.tensor(0.0, device=device)
+            if z_anom_n is not None:
+                cos_sim_anom = (z_anom_n * center_n).sum(dim=1)
+                d_cos = 1.0 - cos_sim_anom
+                margin_term = torch.clamp(anom_margin - d_cos, min=0.0)
+                loss_anom = (margin_term ** 2).mean()
+
+            z_teacher_n = _l2n(z_teacher.float())
+            z_student_all_n = _l2n(z_student)
+            loss_distill = (1.0 - (z_student_all_n * z_teacher_n).sum(dim=1)).mean()
+
+            loss = (
+                lambda_center_eff * loss_norm
+                + lambda_anom * loss_anom
+                + lambda_distill_eff * loss_distill
+            )
+
+        loss.backward()
+
+    trainable = [(n, p) for n, p in student.named_parameters() if p.requires_grad]
+    params_with_grad = [(n, p) for n, p in trainable if p.grad is not None]
+    params_with_nonzero = [
+        (n, p) for n, p in params_with_grad if p.grad.detach().abs().sum().item() > 0.0
+    ]
+
+    print(f"[INFO] Trainable params: {len(trainable)}")
+    print(f"[INFO] Params with grad: {len(params_with_grad)}")
+
+    for n, p in params_with_grad[:3]:
+        print(f"[INFO] Grad norm sample: {n} -> {float(p.grad.detach().norm().item()):.6e}")
+
+    if len(params_with_nonzero) == 0:
+        raise RuntimeError(
+            "Gradient sanity check failed: no non-zero gradients on trainable parameters."
+        )
+
+    student.zero_grad(set_to_none=True)
+
+
+def train_one_epoch(
+    teacher: torch.nn.Module,
+    student: torch.nn.Module,
+    loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    center: torch.Tensor,
+    use_amp: bool,
+    scaler: torch.cuda.amp.GradScaler,
+    lambda_center: float,
+    lambda_distill: float,
+    lambda_anom: float,
+    anom_margin: float,
+    teacher_cache: Dict[str, torch.Tensor],
+    margin_only: bool = False,
+) -> float:
+    student.train()
+    running_loss = 0.0
+    num_batches = 0
+
+    center_n = _l2n(center.to(device).float())
+
+    for batch in tqdm(
+        loader,
+        desc="Training (margin-only)" if margin_only else "Training",
+        unit="batch",
+        leave=False,
+    ):
+        labels_cpu = batch["label"]
+        paths = batch["path"]
+        optimizer.zero_grad(set_to_none=True)
+
+        is_post_cpu = torch.tensor(
+            ["_post" in Path(p).name for p in paths], dtype=torch.bool
+        )
+
+        if margin_only:
+            anom_post_mask_cpu = (labels_cpu == 1) & is_post_cpu
+            if not anom_post_mask_cpu.any():
+                continue
+
+            images_anom = batch["image"][anom_post_mask_cpu].to(device, non_blocking=True)
+            meta_info_anom = batch["meta_info"][anom_post_mask_cpu].to(device, non_blocking=True)
+            wavelengths_anom = batch["wavelengths"][anom_post_mask_cpu].to(device, non_blocking=True)
+            bandwidth_anom = batch["bandwidth"][anom_post_mask_cpu].to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                student_features = student(images_anom, meta_info_anom, wavelengths_anom, bandwidth_anom)
+                z_anom_n = _l2n(get_embedding(student_features).float())
+
+                cos_sim_anom = (z_anom_n * center_n).sum(dim=1)
+                d_cos = 1.0 - cos_sim_anom
+
+                print(f"[DEBUG margin-only NEW-LOSS] d_cos mean={d_cos.mean().item():.4f} "
+                      f"min={d_cos.min().item():.4f} margin={anom_margin:.4f}")
+
+                margin_term = torch.clamp(anom_margin - d_cos, min=0.0)
+                loss = lambda_anom * (margin_term ** 2).mean()
+
+        else:
+            labels = labels_cpu.to(device)
+            is_post = is_post_cpu.to(device)
+
+            images = batch["image"].to(device, non_blocking=True)
+            meta_info = batch["meta_info"].to(device, non_blocking=True)
+            wavelengths = batch["wavelengths"].to(device, non_blocking=True)
+            bandwidth = batch["bandwidth"].to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=use_amp):
+                z_teacher = torch.stack([teacher_cache[p] for p in paths]).to(device)
+
+                student_features = student(images, meta_info, wavelengths, bandwidth)
+                z_student = get_embedding(student_features).float()
+
+                normal_mask = (labels == 0) & is_post
+                anom_mask = (labels == 1) & is_post
+
+                z_norm_n = _l2n(z_student[normal_mask]) if normal_mask.any() else None
+                z_anom_n = _l2n(z_student[anom_mask]) if anom_mask.any() else None
+
+                loss_norm = torch.tensor(0.0, device=device, dtype=z_student.dtype)
+                if z_norm_n is not None:
+                    sim_pos = (z_norm_n * center_n).sum(dim=1) / NEW_LOSS_TEMPERATURE
+                    if z_anom_n is not None:
+                        sim_neg = (z_norm_n @ z_anom_n.t()) / NEW_LOSS_TEMPERATURE
+                        neg_sum = torch.exp(sim_neg).sum(dim=1)
+                    else:
+                        neg_sum = torch.zeros_like(sim_pos)
+                    denom = torch.exp(sim_pos) + 1.0 + neg_sum
+                    loss_norm = -(sim_pos - torch.log(denom)).mean()
+
+                loss_anom = torch.tensor(0.0, device=device, dtype=z_student.dtype)
+                if z_anom_n is not None:
+                    cos_sim_anom = (z_anom_n * center_n).sum(dim=1)
+                    d_cos = 1.0 - cos_sim_anom
+
+                    print(f"[DEBUG full NEW-LOSS] d_cos mean={d_cos.mean().item():.4f} "
+                          f"min={d_cos.min().item():.4f} margin={anom_margin:.4f}")
+
+                    margin_term = torch.clamp(anom_margin - d_cos, min=0.0)
+                    loss_anom = (margin_term ** 2).mean()
+
+                z_teacher_n = _l2n(z_teacher.float())
+                z_student_all_n = _l2n(z_student)
+                loss_distill = (1.0 - (z_student_all_n * z_teacher_n).sum(dim=1)).mean()
+
+                loss = (
+                    lambda_center * loss_norm
+                    + lambda_anom * loss_anom
+                    + lambda_distill * loss_distill
+                )
+
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+
+        running_loss += loss.item()
+        num_batches += 1
+
+    return running_loss / max(num_batches, 1)
+'''
+
 
 '''def train_one_epoch(
     teacher: torch.nn.Module,  # unused but kept for signature compatibility
@@ -1007,9 +1347,15 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     train_csv = resolve_csv_path(args.train_csv, splits_root)
     val_csv = resolve_csv_path(args.val_csv, splits_root)
 
-    config = build_config("activefire_pairs")
+    # config = build_config("activefire_pairs")
+    config = build_config(args.dataset_type)
     config.checkpoint_path = Path(args.teacher_ckpt)
     img_size = config.img_size
+
+    # NUOVO: quante bande tenere per-dataset (vedi ActiveFireCsvDataset sopra).
+    # activefire_pairs invariato (8, cioe' il vecchio tensor[:8]);
+    # activefire_baby non ha bande da tagliare (gia' 3 native).
+    keep_first_n_bands = 8 if args.dataset_type == "activefire_pairs" else None
 
     # ----------------------------------------------------
     # 1) FULL TRAIN DATASET (for cache + stats)
@@ -1019,6 +1365,8 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         data_root=data_root,
         img_size=img_size,
         only_label=None,  # normals + anomalies
+        dataset_type=args.dataset_type,
+        keep_first_n_bands=keep_first_n_bands,
     )
 
     # VAL stays the same
@@ -1027,6 +1375,8 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         data_root=data_root,
         img_size=img_size,
         only_label=None,
+        dataset_type=args.dataset_type,
+        keep_first_n_bands=keep_first_n_bands,
     )
 
     pin_memory = device.type == "cuda"
@@ -1135,6 +1485,8 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
             data_root=data_root,
             img_size=img_size,
             only_label=1,  # anomalies only
+            dataset_type=args.dataset_type,
+            keep_first_n_bands=keep_first_n_bands,
         )
     else:
         print("[INFO] Full loss mode: using normals + anomalies for training.")
@@ -1177,7 +1529,14 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     best_auroc = -float("inf")
     out_dir = Path(args.out_ckpt_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    best_path = out_dir / "copernicus_activefire_semisupervised_best.pt"
+    # best_path = out_dir / "copernicus_activefire_semisupervised_best.pt"
+    # NUOVO: nome checkpoint dataset-aware, per non sovrascrivere i run su
+    # activefire_pairs (stesso schema gia' usato per HyperFree).
+    if args.dataset_type == "activefire_pairs":
+        best_filename = "copernicus_activefire_semisupervised_best.pt"
+    else:
+        best_filename = f"copernicus_{args.dataset_type}_semisupervised_best.pt"
+    best_path = out_dir / best_filename
 
     for epoch in tqdm(range(args.epochs), desc="Epochs"):
         loss = train_one_epoch(

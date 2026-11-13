@@ -2,7 +2,12 @@ dataset: activefire_run     # nome cartella sotto ./dataset/ (riscritta dall'ada
 suffix: .tif
 mode: train-detect          # allena l'AE sul pre e rileva sul post (metodo completo)
 batch_size: 8192
-patch_size: 8               # 256/8 = 32x32 patch per tile
+patch_size: 1                # ridotto da 8: Landsat 30m/px, footprint patch=8 (240m) enorme
+                              # rispetto al 9m del paper su PlanetScope 3m (patch=3) -- alla
+                              # risoluzione di Landsat il paper stesso suggerisce di usare il
+                              # pixel come unita' di analisi invece della patch (vedi sezione
+                              # "Limitations" per imagery a bassa risoluzione tipo MODIS).
+                              # 256/1 = 256x256 patch per tile (pixel-based)
 
 lr: 0.0001
 wd: 0.0005

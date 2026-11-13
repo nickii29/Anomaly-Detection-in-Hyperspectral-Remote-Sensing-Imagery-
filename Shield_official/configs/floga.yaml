@@ -2,7 +2,10 @@ dataset: floga_run          # nome cartella sotto ./dataset/ (riscritta dall'ada
 suffix: .tif
 mode: train-detect          # allena l'AE sul pre e rileva sul post (metodo completo)
 batch_size: 8192
-patch_size: 8               # 256/8 = 32x32 patch per tile
+patch_size: 2                # ridotto da 8: Sentinel-2 10m/px, footprint patch=8 (80m) troppo
+                              # grande rispetto al 9m usato dal paper su PlanetScope 3m (patch=3)
+                              # -- vedi discussione "Parameter sensitivity analysis" del paper.
+                              # 256/2 = 128x128 patch per tile
 
 lr: 0.0001
 wd: 0.0005

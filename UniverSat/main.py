@@ -17,6 +17,8 @@ import torch
 from tqdm import tqdm
 
 from config import DEFAULT_CONFIG, BackboneConfig, build_config, DATASET
+# [MOD-GRID] patch size e output_grid coerenti (griglia nativa)
+from config import apply_patch_grid, set_patch_size, describe_patch_geometry
 from dataloader import create_dataloader
 from model import build_image_encoder
 
@@ -58,6 +60,8 @@ def run(config: BackboneConfig = DEFAULT_CONFIG) -> None:
     print(f"[INFO] Extraction modes: {config.extract_modes}")
     print(f"[INFO] output_grid: {config.output_grid}")
     print(f"[INFO] patch_size (m): {config.patch_size_m}")
+    # [MOD-GRID] geometria: tile, patch, griglia latente e di uscita
+    print(f"[INFO] [MOD-GRID] {describe_patch_geometry(config)}")
 
     set_global_seed(42)
 
@@ -134,5 +138,49 @@ def run(config: BackboneConfig = DEFAULT_CONFIG) -> None:
         print(f"    {mode}: {d}")
 
 
+def _parse_cli_overrides():
+    import argparse
+    ap = argparse.ArgumentParser(
+        description="Override opzionali per l'estrazione feature (Opzione B: "
+                     "calibrazione soglia su validation set). Se non passati, "
+                     "si comporta esattamente come prima (build_config(DATASET)).")
+    ap.add_argument("--dataset", default=None,
+                    help="Override di DATASET, es. floga o activefire_pairs.")
+    ap.add_argument("--images-csv", default=None,
+                    help="Override di images_csv (es. il CSV di validation filtrato).")
+    ap.add_argument("--output-dir", default=None,
+                    help="Override di output_dir (cartella dove salvare le .pt).")
+    ap.add_argument("--checkpoint-path", default=None,
+                    help="Override del checkpoint finetuned (vuoto = frozen, comportamento invariato).")
+    # [MOD-GRID] griglia NATIVA GxG ottenuta cambiando la patch size
+    ap.add_argument("--grid", type=int, default=None,
+                    help="[MOD-GRID] Griglia NATIVA delle feature 'patch' (es. 4 -> 4x4): "
+                         "patch_size_m = img_size * res / G e output_grid = G "
+                         "(activefire: 128*60/4 = 1920 m; floga: 128*10/4 = 320 m). "
+                         "Nessun ricampionamento interno ne' media a posteriori. "
+                         "Usare lo STESSO valore nel fine-tuning del checkpoint che estrai.")
+    ap.add_argument("--patch-size-m", type=float, default=None,
+                    help="[MOD-GRID] Override di patch_size_m (metri); output_grid['patch'] "
+                         "viene riallineato alla griglia latente. Alternativa a --grid.")
+    return ap.parse_args()
+
+
 if __name__ == "__main__":
-    run(build_config(DATASET))
+    _args = _parse_cli_overrides()
+    _cfg = build_config(_args.dataset if _args.dataset else DATASET)
+    if _args.images_csv:
+        _cfg.images_csv = Path(_args.images_csv)
+    if _args.output_dir:
+        _cfg.output_dir = Path(_args.output_dir)
+    if _args.checkpoint_path:
+        _cfg.checkpoint_path = Path(_args.checkpoint_path)
+    # [MOD-GRID] patch size e output_grid sempre coerenti
+    if _args.grid is not None and _args.patch_size_m is not None:
+        raise SystemExit("[ERRORE] [MOD-GRID] usa --grid oppure --patch-size-m, non entrambi")
+    if _args.grid is not None:
+        apply_patch_grid(_cfg, _args.grid)
+        print(f"[INFO] [MOD-GRID] --grid {_args.grid} -> patch_size_m = "
+              f"{_cfg.patch_size_m} m, output_grid['patch'] = {_cfg.output_grid['patch']}")
+    elif _args.patch_size_m is not None:
+        set_patch_size(_cfg, _args.patch_size_m)
+    run(_cfg)

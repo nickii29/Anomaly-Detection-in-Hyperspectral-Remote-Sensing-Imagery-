@@ -78,6 +78,13 @@ class ActiveFireCsvDataset(Dataset):
     bands (drops the thermal B10/B11) to match wavelengths_landsat8_no_thermal,
     then resizes and per-channel min-max normalizes (same preprocessing as the
     feature-extraction dataloader).
+
+    NUOVO (coerenza con activefire_baby): il numero di bande da tenere e
+    ora parametrico via 'keep_first_n_bands' (vedi __init__), cosi' la
+    stessa classe funziona anche per 'activefire_baby' (3 bande gia'
+    B12/B11/B8A, keep_first_n_bands=None -> nessun taglio) senza toccare
+    la logica originale per 'activefire_pairs' (keep_first_n_bands=8,
+    comportamento invariato).
     """
 
     def __init__(
@@ -87,10 +94,17 @@ class ActiveFireCsvDataset(Dataset):
         wavelengths: np.ndarray,
         img_size: int,
         only_label: int | None = None,
+        # NUOVO: numero di bande da tenere dal .tif (vedi __getitem__).
+        # Default 8 = comportamento ORIGINALE invariato per
+        # 'activefire_pairs'. None = nessun taglio (dataset gia' a sole
+        # 3 bande, es. 'activefire_baby'). Viene passato da run_training
+        # come config.keep_first_n_bands (vedi config.py).
+        keep_first_n_bands: int | None = 8,
     ) -> None:
         self.data_root = data_root
         self.img_size = img_size
         self.wavelengths = torch.as_tensor(wavelengths, dtype=torch.float32)
+        self.keep_first_n_bands = keep_first_n_bands
         self.samples: List[Tuple[str, str, int]] = []
 
         with csv_path.open("r", newline="") as f:
@@ -130,7 +144,12 @@ class ActiveFireCsvDataset(Dataset):
 
         tensor = torch.from_numpy(array).permute(2, 0, 1).float()
         # keep only the first 8 bands (drop thermal B10/B11 -> no-thermal)
-        tensor = tensor[:8]
+        # ORIGINALE (invariato quando keep_first_n_bands=8, default per
+        # 'activefire_pairs'): tensor = tensor[:8]
+        # NUOVO: parametrico, cosi' "activefire_baby" (3 bande,
+        # keep_first_n_bands=None) non viene troncato.
+        if self.keep_first_n_bands is not None:
+            tensor = tensor[: self.keep_first_n_bands]
 
         if tensor.ndim != 3:
             raise ValueError(f"{path} has invalid shape {tuple(tensor.shape)}")
@@ -182,6 +201,21 @@ def parse_args() -> argparse.Namespace:
         "--wavelengths-path",
         type=str,
         default=str(base_dir / "../wavelengths_landsat8_no_thermal.npy"),
+    )
+    # NUOVO: quale preset di dataset usare (vedi config.py). Default
+    # 'activefire_pairs' = comportamento ORIGINALE invariato. Se si passa
+    # un altro dataset_type (es. 'activefire_baby') e i path sotto non
+    # sono stati passati esplicitamente da riga di comando, vengono
+    # aggiornati di conseguenza subito prima del return (vedi sotto).
+    parser.add_argument(
+        "--dataset-type",
+        type=str,
+        default="activefire_pairs",
+        help=(
+            "Preset dataset da usare (config.py): 'activefire_pairs' "
+            "[default, invariato] oppure 'activefire_baby' (nuovo dataset "
+            "cross-sensor, 3 bande B12/B11/B8A)."
+        ),
     )
     parser.add_argument(
         "--teacher-ckpt",
@@ -241,7 +275,34 @@ def parse_args() -> argparse.Namespace:
         help="If set, save computed teacher cache to --teacher-cache-path.",
     )
 
-    return parser.parse_args()
+    # return parser.parse_args()  # ORIGINALE
+    args = parser.parse_args()
+
+    # NUOVO: se dataset_type != 'activefire_pairs' (default) E i path
+    # sotto sono rimasti ai default hardcoded di 'activefire_pairs' (cioe'
+    # l'utente non li ha passati esplicitamente da riga di comando), li
+    # aggiorniamo usando BackboneConfig, che gia' sa risolvere
+    # data_dir/wavelengths_path/keep_first_n_bands per dataset_type (vedi
+    # config.py, dataset_defaults). Se dataset_type == 'activefire_pairs'
+    # non cambia NULLA rispetto a prima.
+    if args.dataset_type != "activefire_pairs":
+        _cfg_defaults = BackboneConfig(dataset_type=args.dataset_type)
+        if args.data_root == str(default_data_root):
+            args.data_root = str(_cfg_defaults.data_dir)
+        if args.splits_root == str(default_splits_root):
+            args.splits_root = str(_cfg_defaults.data_dir)
+        if args.wavelengths_path == str(base_dir / "../wavelengths_landsat8_no_thermal.npy"):
+            args.wavelengths_path = str(_cfg_defaults.wavelengths_path)
+        if args.teacher_cache_path == str(
+            base_dir / "ckpt/activefire_teacher_cache_semisupervised.pt"
+        ):
+            # cache dataset-aware: NON riusare per errore la cache del
+            # teacher calcolata su un altro dataset (bande diverse).
+            args.teacher_cache_path = str(
+                base_dir / f"ckpt/{args.dataset_type}_teacher_cache_semisupervised.pt"
+            )
+
+    return args
 
 
 def set_global_seed(seed: int) -> None:
@@ -864,7 +925,10 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     val_csv = resolve_csv_path(args.val_csv, splits_root)
     wavelengths = np.load(args.wavelengths_path)
 
-    config = BackboneConfig(dataset_type="activefire_pairs")
+    # config = BackboneConfig(dataset_type="activefire_pairs")  # ORIGINALE (hardcoded)
+    # NUOVO: dataset_type parametrico da --dataset-type; default invariato
+    # 'activefire_pairs' -> comportamento identico a prima se non specificato.
+    config = BackboneConfig(dataset_type=args.dataset_type)
     img_size = config.img_size
     gsd_meters = float(config.gsd_meters)
 
@@ -877,6 +941,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         wavelengths=wavelengths,
         img_size=img_size,
         only_label=None,  # normals + anomalies
+        keep_first_n_bands=config.keep_first_n_bands,  # NUOVO
     )
 
     # VAL stays the same
@@ -886,6 +951,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
         wavelengths=wavelengths,
         img_size=img_size,
         only_label=None,
+        keep_first_n_bands=config.keep_first_n_bands,  # NUOVO
     )
 
     pin_memory = device.type == "cuda"
@@ -988,6 +1054,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
             wavelengths=wavelengths,
             img_size=img_size,
             only_label=1,  # anomalies only
+            keep_first_n_bands=config.keep_first_n_bands,  # NUOVO
         )
     else:
         print("[INFO] Full loss mode: using normals + anomalies for training.")
@@ -1035,7 +1102,16 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     best_auroc = -float("inf")
     out_dir = Path(args.out_ckpt_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    best_path = out_dir / "hyperfree_activefire_semisupervised_best.pt"
+    # best_path = out_dir / "hyperfree_activefire_semisupervised_best.pt"  # ORIGINALE
+    # NUOVO: nome file dataset-aware, per non sovrascrivere il best
+    # checkpoint gia' esistente di activefire_pairs quando si finetuna su
+    # un dataset diverso. INVARIATO (stesso nome di prima) quando
+    # dataset_type == 'activefire_pairs'.
+    if args.dataset_type == "activefire_pairs":
+        best_filename = "hyperfree_activefire_semisupervised_best.pt"
+    else:
+        best_filename = f"hyperfree_{args.dataset_type}_semisupervised_best.pt"
+    best_path = out_dir / best_filename
 
     for epoch in tqdm(range(args.epochs), desc="Epochs"):
         loss = train_one_epoch(

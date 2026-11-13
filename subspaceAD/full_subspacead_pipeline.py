@@ -71,6 +71,33 @@ class SubspaceADBank:
         
         print(f"[SubspaceAD] Fitting completato! Trattenute {r}/{C_dim} componenti (Tau={self.tau}).")
 
+    # NUOVO: save/load del modello fittato (mu, C). Serve per poter riusare LO
+    # STESSO sottospazio normale (fittato una volta sui "_pre" del TEST) anche
+    # per scorare il VAL set nel calcolo della soglia GMATICS-comparabile
+    # (pixel_level_metrics.py): senza questo, ogni run rifitta la PCA da zero
+    # sui "_pre" della cartella che gli passi, e VAL/TEST finiscono scorati
+    # rispetto a due sottospazi normali DIVERSI, quindi non confrontabili -
+    # la soglia scelta su VAL non ha garanzia di trasferirsi al TEST.
+    def save(self, path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {"mu": self.mu.cpu(), "C": self.C.cpu(), "tau": self.tau, "rho": self.rho},
+            path,
+        )
+        print(f"[SubspaceAD] Modello salvato in {path}")
+
+    def load(self, path) -> None:
+        path = Path(path)
+        state = torch.load(path, map_location=self.device)
+        self.mu = state["mu"].to(self.device)
+        self.C = state["C"].to(self.device)
+        print(
+            f"[SubspaceAD] Modello caricato da {path} "
+            f"(mu shape={tuple(self.mu.shape)}, C shape={tuple(self.C.shape)}, "
+            f"tau salvato={state.get('tau')}, rho salvato={state.get('rho')})"
+        )
+
     def compute_anomaly_scores(self, test_files):
         """Calcola l'Anomaly Score proiettando le feature _post sul sottospazio."""
         image_scores = []
@@ -116,6 +143,10 @@ def build_and_score_pipeline_single(
     tau: float,
     rho: float,
     device: str,
+    # NUOVO: percorsi opzionali per riusare/persistere il modello PCA fittato
+    # (vedi commento su SubspaceADBank.save/load sopra).
+    save_model_path=None,
+    load_model_path=None,
 ) -> None:
     
     print("[INFO] Loading labels from CSV:", labels_csv)
@@ -147,9 +178,17 @@ def build_and_score_pipeline_single(
     print(f"[INFO] Using {len(memory_files)} PRE images for PCA Subspace Fitting.")
     print(f"[INFO] Test set contains {len(test_files)} POST images.")
 
-    # 1. Costruisce il modello PCA
+    # 1. Costruisce il modello PCA (oppure carica un modello gia' fittato -
+    # vedi commento su SubspaceADBank.save/load: serve a scorare VAL e TEST
+    # rispetto allo STESSO sottospazio normale, per una soglia confrontabile).
     bank = SubspaceADBank(tau=tau, rho=rho, device=device)
-    bank.build(memory_files)
+    if load_model_path is not None:
+        # bank.build(memory_files)  # SKIP: si usa il modello gia' fittato
+        bank.load(load_model_path)
+    else:
+        bank.build(memory_files)
+        if save_model_path is not None:
+            bank.save(save_model_path)
 
     # 2. Calcola i punteggi sulle immagini di test
     image_scores, patch_scores = bank.compute_anomaly_scores(test_files)
@@ -186,6 +225,17 @@ def parse_args():
     parser.add_argument("--rho", type=float, default=0.05, help="Percentuale TVaR (default 0.05 = top 5%)")
     
     parser.add_argument("--device", type=str, default="cuda:0")
+    # NUOVO: save/load del modello PCA fittato, per riusare lo stesso
+    # sottospazio normale tra run diverse (es. VAL calibrato sullo stesso
+    # modello del TEST). Vedi commento su SubspaceADBank.save/load.
+    parser.add_argument(
+        "--save-model-path", type=str, default=None,
+        help="Se dato, dopo il fitting salva il modello PCA (mu, C) a questo path.",
+    )
+    parser.add_argument(
+        "--load-model-path", type=str, default=None,
+        help="Se dato, carica un modello PCA gia' fittato invece di rifittarlo dai _pre.",
+    )
     return parser.parse_args()
 
 
@@ -205,6 +255,8 @@ def main():
         tau=args.tau,
         rho=args.rho,
         device=args.device,
+        save_model_path=args.save_model_path,
+        load_model_path=args.load_model_path,
     )
 
 if __name__ == "__main__":

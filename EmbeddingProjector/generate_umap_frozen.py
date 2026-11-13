@@ -30,7 +30,7 @@ from sklearn.preprocessing import StandardScaler
 # ============================================================
 # CONFIG  (identica ai path del tuo BACKBONE_CONFIGS)
 # ============================================================
-BACKBONE_CONFIGS = [
+FLOGA_BACKBONE_CONFIGS = [
     {
         "name": "anysat",
         "variants": {
@@ -70,6 +70,19 @@ BACKBONE_CONFIGS = [
             },
         },
     },
+    {
+        "name": "universat",
+        "variants": {
+            "frozen": {
+                "features_folder": "/home/ndepalma/universat_features/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_floga_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/home/ndepalma/universat_features_finetuned/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_floga_finetuned.csv",
+            },
+        },
+    },
 ]
 
 LABELS_CSV = "/data/datasets/ndepalma/new_split/images_test_semisupervised.csv"
@@ -77,6 +90,148 @@ LABELS_CSV = "/data/datasets/ndepalma/new_split/images_test_semisupervised.csv"
 # cartella e le RGB non si trovano, e' solo estetico (image_path vuoto),
 # l'UMAP viene comunque generato.
 RGB_ROOT = "../../../data/datasets/EmbeddingProjector/RGB"
+
+# ============================================================
+# CONFIG ActiveFire (stessi 4 backbone di FLOGA; UniverSat ha SOLO "frozen":
+# il finetuning sono ancora esperimenti in corso, non pronti)
+# ============================================================
+ACTIVEFIRE_BACKBONE_CONFIGS = [
+    {
+        "name": "anysat",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_frozen_anysat/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_finetuned_anysat/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "hyperfree",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/activefire_frozen",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/activefire_finetuned",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "copernicus",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_frozen_copernicus",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_finetuned_copernicus",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "universat",
+        "variants": {
+            "frozen": {
+                # Nota: cartella "_sep11" confermata come quella usata per i
+                # risultati PatchCore gia' registrati (REGISTRY_ACTIVEFIRE).
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_frozen_universat_sep11/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_frozen.csv",
+            },
+            "finetuned": {
+                # 47962 .pt trovati (= righe del labels CSV): estrazione completa.
+                # ATTENZIONE: non esiste ancora un CSV PatchCore (0.1_patches.csv)
+                # per questa combinazione, quindi l'UMAP si genera ma la heatmap
+                # nell'app restera' "non configurata" finche' non lanci PatchCore.
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_finetuned_universat_sep13/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_finetuned.csv",
+            },
+        },
+    },
+]
+
+LABELS_CSV_ACTIVEFIRE = "/data/datasets/ndepalma/new_split_activefire/images_test_semisupervised.csv"
+
+# ============================================================
+# CONFIG ActiveFire_baby (hyperfree e copernicus hanno frozen+finetuned;
+# UniverSat per ora solo "frozen" -- e' l'unico pronto su questo dataset).
+# Percorsi verificati via find sul server (non indovinati): hyperfree e
+# copernicus hanno i .pt FLAT dentro la cartella (niente sottocartella
+# "/patch"), UniverSat invece ce l'ha -- stessa asimmetria gia' vista con
+# ActiveFire normale.
+# ============================================================
+ACTIVEFIRE_BABY_BACKBONE_CONFIGS = [
+    {
+        # Nuovo backbone su questo dataset: entrambe le varianti generate direttamente
+        # col fix layout .bin (hwc), nessun path vecchio da sostituire.
+        "name": "anysat",
+        "variants": {
+            "frozen": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_frozen_anysat_l8_256_hwc/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_baby_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_finetuned_anysat_l8_256_hwc/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/anysat/embedding_metadata_activefire_baby_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "hyperfree",
+        "variants": {
+            "frozen": {
+                # Rigenerato dopo la correzione del bug di layout .bin (hwc); vecchia
+                # cartella "patchcore/features/activefire_baby_frozen_hyperfree" obsoleta.
+                "features_folder": "/data/datasets/ndepalma/hyperfree/Extracted_Features/activefire_baby_frozen_hwc",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_baby_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_finetuned_hyperfree",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/hyperfree/embedding_metadata_activefire_baby_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "copernicus",
+        "variants": {
+            "frozen": {
+                # Rigenerato dopo la correzione del bug di layout .bin (hwc); vecchia
+                # cartella "patchcore/features/activefire_baby_frozen_copernicus" obsoleta.
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_frozen_copernicus_hwc",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_baby_frozen.csv",
+            },
+            "finetuned": {
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_finetuned_copernicus",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/copernicus/embedding_metadata_activefire_baby_finetuned.csv",
+            },
+        },
+    },
+    {
+        "name": "universat",
+        "variants": {
+            "frozen": {
+                # Rigenerato dopo la correzione del bug di layout .bin (hwc); vecchia
+                # cartella "patchcore/features/activefire_baby_frozen_universat" obsoleta.
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_frozen_universat_hwc/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_baby_frozen.csv",
+            },
+            "finetuned": {
+                # Rigenerato dopo la correzione del bug di layout .bin (hwc); vecchia
+                # cartella "patchcore/features/activefire_baby_finetuned_universat" obsoleta.
+                "features_folder": "/data/datasets/ndepalma/patchcore/features/activefire_baby_finetuned_universat_hwc/patch",
+                "output_csv": "/data/datasets/ndepalma/EmbeddingProjector/streamlit_data/universat/embedding_metadata_activefire_baby_finetuned.csv",
+            },
+        },
+    },
+]
+
+LABELS_CSV_ACTIVEFIRE_BABY = "/data/datasets/ndepalma/new_split_activefire_baby/images_test_semisupervised.csv"
 
 
 def add_sample_record(records, all_features, split_name, base_name,
@@ -102,7 +257,7 @@ def add_sample_record(records, all_features, split_name, base_name,
     all_features.append(flat)
 
 
-def run(backbone_name, features_folder, output_csv, labels_csv, rgb_root):
+def run(backbone_name, features_folder, output_csv, labels_csv, rgb_root, dataset_tag="floga"):
     print(f"\n{'='*60}\n  {backbone_name.upper()}\n{'='*60}")
     if not os.path.isdir(features_folder):
         print(f"  [SKIP] cartella feature non trovata: {features_folder}")
@@ -124,11 +279,11 @@ def run(backbone_name, features_folder, output_csv, labels_csv, rgb_root):
         folder = row["folder"]
         label = int(row["label"])
         if base.endswith("_pre"):
-            event, split_name = "pre", "floga_pre"
+            event, split_name = "pre", f"{dataset_tag}_pre"
         elif base.endswith("_post"):
-            event, split_name = "post", "floga_post"
+            event, split_name = "post", f"{dataset_tag}_post"
         else:
-            event, split_name = "unknown", "floga_unknown"
+            event, split_name = "unknown", f"{dataset_tag}_unknown"
         fpath = os.path.join(features_folder, base + ".pt")
         if not os.path.exists(fpath):
             continue
@@ -141,11 +296,19 @@ def run(backbone_name, features_folder, output_csv, labels_csv, rgb_root):
               "Controlla che i .pt frozen esistano in features_folder.")
         return
 
+    import gc
     X = np.stack(all_features).astype(np.float32)
+    all_features.clear()
+    del all_features
+    gc.collect()
     print(f"  caricati {X.shape[0]} vettori (dim={X.shape[1]}) -> UMAP...")
-    Xs = StandardScaler().fit_transform(X)
+    Xs = StandardScaler(copy=False).fit_transform(X)
+    del X
+    gc.collect()
     emb = umap.UMAP(n_components=2, n_neighbors=50, min_dist=0.1,
-                    random_state=42).fit_transform(Xs)
+                    random_state=42, low_memory=True).fit_transform(Xs)
+    del Xs
+    gc.collect()
     for i, (x, y) in enumerate(emb):
         records[i]["x"], records[i]["y"] = float(x), float(y)
 
@@ -156,14 +319,36 @@ def run(backbone_name, features_folder, output_csv, labels_csv, rgb_root):
 
 
 if __name__ == "__main__":
-    variants = sys.argv[1:] or ["frozen"]
-    print("Varianti da generare:", variants)
-    for cfg in BACKBONE_CONFIGS:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("variants", nargs="*", default=["frozen"],
+                    help="es. frozen finetuned")
+    ap.add_argument("--backbone", default=None,
+                    help="Se passato, genera SOLO questo backbone (es. universat) "
+                         "senza toccare i CSV degli altri.")
+    ap.add_argument("--dataset", choices=["floga", "activefire", "activefire_baby"], default="floga",
+                    help="Dataset: 'floga' (default), 'activefire' (UniverSat solo 'frozen') "
+                         "o 'activefire_baby' (hyperfree/copernicus frozen+finetuned, "
+                         "UniverSat solo 'frozen').")
+    args = ap.parse_args()
+    variants = args.variants or ["frozen"]
+
+    if args.dataset == "activefire":
+        configs, labels_csv, tag = ACTIVEFIRE_BACKBONE_CONFIGS, LABELS_CSV_ACTIVEFIRE, "activefire"
+    elif args.dataset == "activefire_baby":
+        configs, labels_csv, tag = ACTIVEFIRE_BABY_BACKBONE_CONFIGS, LABELS_CSV_ACTIVEFIRE_BABY, "activefire_baby"
+    else:
+        configs, labels_csv, tag = FLOGA_BACKBONE_CONFIGS, LABELS_CSV, "floga"
+
+    print(f"Dataset: {args.dataset} | Varianti da generare:", variants)
+    for cfg in configs:
+        if args.backbone and cfg["name"] != args.backbone:
+            continue
         for v in variants:
             if v not in cfg["variants"]:
-                print(f"[warn] {cfg['name']}: variante '{v}' non configurata, salto")
+                print(f"[warn] {cfg['name']}: variante '{v}' non configurata per {args.dataset}, salto")
                 continue
             vc = cfg["variants"][v]
-            run(f"{cfg['name']} [{v}]", vc["features_folder"],
-                vc["output_csv"], LABELS_CSV, RGB_ROOT)
+            run(f"{cfg['name']} [{v}] ({args.dataset})", vc["features_folder"],
+                vc["output_csv"], labels_csv, RGB_ROOT, dataset_tag=tag)
     print("\nFatto.")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Semi-supervised fine-tuning of UniverSat on ActiveFire with
+"""Semi-supervised fine-tuning of UniverSat on FLOGA with
 center + distillation + anomaly margin losses, and SubspaceAD-based
 validation evaluation.
 
@@ -15,7 +15,7 @@ already satisfied by the Phase-1 extraction code you wrote.
 
 Mapping of the changes vs the AnySat file (the 5 modification points):
     (1) Dataset: IDENTICAL to AnySat — produces {'s2':[1,10,H,W], 's2_dates':[1]}.
-        (Class renamed ActiveFireUniverSatDataset for clarity.)
+        (Class renamed FlogaUniverSatDataset for clarity.)
     (2) Forward: CHANGED. AnySat called
             encoder.anysat(batch, output='patch', patch_size=..)   # channel-LAST
         UniverSat instead calls the encode() API:
@@ -64,20 +64,15 @@ from torchvision.transforms.functional import InterpolationMode, resize
 from tqdm import tqdm
 
 # Local modules (reuse the Phase-1 backbone wrapper and config/norm helpers)
-import logging
-import tifffile
 from config import build_config
 from model import build_image_encoder
 from norm_stats import get_s2_norm_stats
-
-# silenzia i warning innocui di tifffile sul tag GDAL_NODATA ('0.0')
-logging.getLogger("tifffile").setLevel(logging.ERROR)
 
 
 # =============================================================================
 #  (1) DATASET — IDENTICAL to AnySat (UniverSat uses the same s2 dict)
 # =============================================================================
-class ActiveFireUniverSatDataset(Dataset):
+class FlogaUniverSatDataset(Dataset):
     """Load FLOGA .pt tensors listed in a CSV with labels, formatted for UniverSat.
 
     Output dict per sample:
@@ -89,10 +84,11 @@ class ActiveFireUniverSatDataset(Dataset):
         }
     """
 
-    # Landsat (10ch: B1,B2,B3,B4,B5,B6,B7,B9,B10,B11) -> UniverSat "s2" 10 slot
-    # [B2,B3,B4,B5,B6,B7,B8,B8a,B11,B12] per vicinanza di lunghezza d'onda.
-    # Landsat non ha le red-edge (S2 B5/B6/B7): riempite con rosso(idx3)/NIR(idx4).
-    FLOGA_TO_S2_BAND_MAP = (1, 2, 3, 3, 3, 4, 4, 4, 5, 6)
+    # FLOGA -> UniverSat "s2" band map (9 -> 10). Slot 6 (B8) duplicates B8a (idx 8).
+    # FLOGA order:     [B2, B3, B4, B5, B6, B7, B11, B12, B8a]  (idx 0..8)
+    # UniverSat "s2":  [B2, B3, B4, B5, B6, B7, B8, B8a, B11, B12]
+    #   (verified against modality_registry.py WAVELENGTHS['s2'])
+    FLOGA_TO_S2_BAND_MAP = (0, 1, 2, 3, 4, 5, 8, 8, 6, 7)
 
     def __init__(
         self,
@@ -136,19 +132,15 @@ class ActiveFireUniverSatDataset(Dataset):
 
     def __getitem__(self, index: int) -> Dict[str, torch.Tensor | str]:
         sample_name, folder, label = self.samples[index]
-        path = self.data_root / folder / f"{sample_name}.tif"
+        path = self.data_root / folder / f"{sample_name}.pt"
 
         try:
-            array = tifffile.imread(path).astype(np.float32)
+            tensor = torch.load(path, map_location="cpu").float()
         except Exception as exc:
             print(f"[WARN] Failed to load {path}: {exc}")
             return self.__getitem__((index + 1) % len(self.samples))
 
-        if array.ndim == 3 and array.shape[0] < array.shape[2]:
-            array = np.moveaxis(array, 0, -1)
-        tensor = torch.from_numpy(array).permute(2, 0, 1).float()  # [C, H, W]
-
-        if tensor.ndim != 3 or tensor.shape[0] != 10:
+        if tensor.ndim != 3 or tensor.shape[0] != 9:
             print(f"[WARN] Invalid shape for {path}: {tuple(tensor.shape)}")
             return self.__getitem__((index + 1) % len(self.samples))
 
@@ -182,12 +174,12 @@ class ActiveFireUniverSatDataset(Dataset):
 # =============================================================================
 def parse_args() -> argparse.Namespace:
     base_dir = Path(__file__).resolve().parent
-    default_data_root = Path("/data/datasets/ndepalma/new_split_activefire")
-    default_splits_root = Path("/data/datasets/ndepalma/new_split_activefire")
+    default_data_root = base_dir / "../FLOGA"
+    default_splits_root = base_dir / "../FLOGA/finetuning data/floga_splits"
 
     parser = argparse.ArgumentParser(
         description=(
-            "Semi-supervised fine-tuning of UniverSat backbone on ActiveFire "
+            "Semi-supervised fine-tuning of UniverSat backbone on FLOGA "
             "with center + distillation + anomaly margin losses (SubspaceAD eval)."
         )
     )
@@ -255,7 +247,7 @@ def parse_args() -> argparse.Namespace:
 
     # ===== CACHE OPTIONS (UNCHANGED) =====
     parser.add_argument("--teacher-cache-path", type=str,
-                        default=str(base_dir / "ckpt/activefire_teacher_cache_universat.pt"),
+                        default=str(base_dir / "ckpt/floga_teacher_cache_universat.pt"),
                         help="Path to save/load teacher embeddings + center.")
     parser.add_argument("--load-teacher-cache", action="store_true")
     parser.add_argument("--save-teacher-cache", action="store_true")
@@ -885,19 +877,17 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     val_csv = resolve_csv_path(args.val_csv, splits_root)
 
     # S2 normalisation stats (custom or fallback)
-    _af_cfg = build_config("activefire_pairs")
-    s2_mean, s2_std = get_s2_norm_stats(
-        args.s2_mean or _af_cfg.s2_mean, args.s2_std or _af_cfg.s2_std)
+    s2_mean, s2_std = get_s2_norm_stats(args.s2_mean, args.s2_std)
 
     img_size = args.img_size
     patch_size_m = args.patch_size_m
 
     # ---- Datasets ----
-    full_train_dataset = ActiveFireUniverSatDataset(
+    full_train_dataset = FlogaUniverSatDataset(
         csv_path=train_csv, data_root=data_root, img_size=img_size,
         s2_mean=s2_mean, s2_std=s2_std, only_label=None,
     )
-    val_dataset = ActiveFireUniverSatDataset(
+    val_dataset = FlogaUniverSatDataset(
         csv_path=val_csv, data_root=data_root, img_size=img_size,
         s2_mean=s2_mean, s2_std=s2_std, only_label=None,
     )
@@ -913,7 +903,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     )
 
     # ---- (3) Teacher & student via from_pretrained (HuggingFace Hub) ----
-    config = build_config("activefire_pairs")
+    config = build_config("floga")
     config.patch_size_m = patch_size_m
     config.img_size = img_size
     # We do explicit encode() forwards here, so the wrapper's extract_modes /
@@ -979,7 +969,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     margin_only = (args.lambda_center == 0.0 and args.lambda_distill == 0.0)
     if margin_only:
         print("[INFO] Margin-only mode: training on anomalous samples only.")
-        train_dataset = ActiveFireUniverSatDataset(
+        train_dataset = FlogaUniverSatDataset(
             csv_path=train_csv, data_root=data_root, img_size=img_size,
             s2_mean=s2_mean, s2_std=s2_std, only_label=1,
         )
@@ -1027,7 +1017,7 @@ def run_training(args: argparse.Namespace, batch_size: int) -> None:
     best_auroc = -float("inf")
     out_dir = Path(args.out_ckpt_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    best_path = out_dir / "universat_activefire_semisupervised_best.pt"
+    best_path = out_dir / "universat_floga_semisupervised_best.pt"
 
     for epoch in tqdm(range(args.epochs), desc="Epochs"):
         loss = train_one_epoch(

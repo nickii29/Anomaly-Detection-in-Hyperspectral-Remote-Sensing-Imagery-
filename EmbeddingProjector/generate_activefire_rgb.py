@@ -2,9 +2,11 @@
 generate_activefire_rgb.py
 
 Genera immagini RGB (.png) dai tile ActiveFire (.tif raw, multibanda) per le
-immagini POST del test set, cosi' `patchcore_localization_figures.py
---dataset activefire` puo' mostrarle nel pannello RGB (esattamente come
-`generate_floga_rgb.py` fa per FLOGA).
+immagini PRE e POST del test set (di default TUTTE, non solo POST: servono
+entrambe per il pannello "PRE/POST" dell'UMAP explorer), cosi'
+`patchcore_localization_figures.py --dataset activefire` e
+`umap_explorer_complete.py` possono mostrarle nel pannello RGB (esattamente
+come `generate_floga_rgb.py` fa per FLOGA).
 
 Sorgente dati e convenzioni (bande, cartelle, csv) riprese identiche da
 Shield_official/prepare_tiles.py (dict ACTIVEFIRE, load_tif, rgb=(3,2,1),
@@ -78,33 +80,39 @@ def write_rgb(img_chw, path, rgb_idx, p_low=P_LOW, p_high=P_HIGH):
     Image.fromarray((out * 255).astype(np.uint8), mode="RGB").save(path)
 
 
-def load_test_split(csv_path):
-    """Legge images_test_semisupervised.csv (sample_name, folder, label) e
-    ritorna solo le entry POST: {sample_name_post: (folder, label)}."""
+def load_test_split(csv_path, only_anomalies=False):
+    """Legge images_test_semisupervised.csv (sample_name, folder, label).
+
+    Default (only_anomalies=False): ritorna TUTTE le entry, pre e post.
+    Se only_anomalies=True: solo i POST con label=1 + il loro PRE abbinato
+    (stessa base "..._pre"/"..._post"), utile per confronti prima/dopo
+    limitati alle sole anomalie."""
     rows = list(csv.DictReader(open(csv_path)))
-    post = {}
-    for r in rows:
-        name = r["sample_name"]
-        if "_post" not in name.lower():
-            continue
-        post[name] = (r["folder"], str(r.get("label")))
-    return post
+    by_name = {r["sample_name"]: (r["folder"], str(r.get("label"))) for r in rows}
+    if not only_anomalies:
+        return by_name
+    out = {}
+    for name, (folder, label) in by_name.items():
+        if name.lower().endswith("_post") and label == "1":
+            out[name] = (folder, label)
+            pre_name = name[:-len("_post")] + "_pre"
+            if pre_name in by_name:
+                out[pre_name] = by_name[pre_name]
+    return out
 
 
 def main():
     if not os.path.exists(ACTIVEFIRE_CSV):
         raise SystemExit(f"[ERRORE] CSV non trovato: {ACTIVEFIRE_CSV}")
 
-    post_entries = load_test_split(ACTIVEFIRE_CSV)
-    if ONLY_ANOMALIES:
-        post_entries = {k: v for k, v in post_entries.items() if v[1] == "1"}
+    entries = load_test_split(ACTIVEFIRE_CSV, only_anomalies=ONLY_ANOMALIES)
 
-    print(f"[INFO] Immagini POST da generare: {len(post_entries)} "
-          f"({'solo anomale' if ONLY_ANOMALIES else 'tutte'})")
+    print(f"[INFO] Immagini da generare (pre+post): {len(entries)} "
+          f"({'solo anomale POST + PRE abbinato' if ONLY_ANOMALIES else 'tutte'})")
 
     n_ok, n_missing, n_err = 0, 0, 0
     missing_examples = []
-    for sample_name, (folder, label) in tqdm(sorted(post_entries.items()), desc="RGB ActiveFire"):
+    for sample_name, (folder, label) in tqdm(sorted(entries.items()), desc="RGB ActiveFire"):
         out_png = os.path.join(RGB_OUT_DIR, sample_name + ".png")
         if os.path.exists(out_png):
             n_ok += 1

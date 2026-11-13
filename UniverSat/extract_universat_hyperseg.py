@@ -3,8 +3,9 @@
 Estrazione feature UniverSat da HyperSeg per il TEST DI INVARIANZA SPETTRALE.
 
 HyperSeg ha la stessa scena in due versioni spettrali (stessi nomi file):
-  - HyperSeg_Full   -> iperspettrale AVIRIS, 224 bande   (rep = H)
-  - HyperSeg_8bands -> multispettrale Landsat-like, 8 bande (rep = M)
+  - HyperSeg_Full   -> iperspettrale AVIRIS, 224 bande -> canali 5..224 (--band-offset 4) (rep = H)
+  - HyperSeg_8bands_mean / _srf -> multispettrale Landsat-like, 8 bande (rep = M),
+    rigenerate con convert_hyperseg_full_to_8bands_srf.py (versione corretta)
 
 UniverSat e' 'spectral-agnostic': gli si passano le lunghezze d'onda come
 override, e lui gestisce qualunque numero di bande. Qui:
@@ -89,6 +90,20 @@ def main():
                          "Stesso per H e M, quindi il confronto resta equo.")
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--max", type=int, default=0, help="0 = tutte le tile")
+    ap.add_argument("--band-offset", type=int, default=4,
+                    help="solo --rep H: primo canale della tile che corrisponde alla prima delle 220 "
+                         "wavelength. Le tile hanno 224 canali AVIRIS e la lista parte da 404.6 nm "
+                         "(mancano i primi 4 canali ~365-395 nm) -> offset 4.")
+    ap.add_argument("--synth", choices=["none", "mean", "srf"], default="none",
+                    help="solo --rep M: calcola le 8 bande AL VOLO dal cubo AVIRIS (--in-dir = "
+                         "HyperSeg_Full) con media (M1) o SRF (M2), senza salvare tile su disco")
+    ap.add_argument("--srf-dir", default="/data/datasets/ndepalma/L8_SRF",
+                    help="cartella con L8_B1.csv..L8_B7.csv (per --synth srf)")
+    ap.add_argument("--synth-script",
+                    default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                         "Data Synthesis", "HyperSeg",
+                                         "convert_hyperseg_full_to_8bands_srf.py"),
+                    help="script da cui importare build_weights()")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -103,6 +118,18 @@ def main():
     wl_um = (wl_nm / 1000.0).tolist()   # UniverSat usa micrometri
     key = "hs" if args.rep == "H" else "ms"
 
+    # Sintesi al volo delle 8 bande (M1/M2) dal cubo AVIRIS: nessuna tile salvata
+    W_synth = None
+    if args.rep == "M" and args.synth != "none":
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hs_synth", args.synth_script)
+        hs_synth = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hs_synth)
+        W1, W2 = hs_synth.build_weights(load_hyper_wavelengths_nm(args.convert_script), args.srf_dir)
+        W_synth = (W1 if args.synth == "mean" else W2).T.astype(np.float32)   # (220, 8)
+        print(f"[INFO] M sintetizzata al volo ({args.synth}) dai canali "
+              f"{args.band_offset + 1}..{args.band_offset + W_synth.shape[0]} di {args.in_dir}")
+
     print(f"[INFO] rep={args.rep} | bande={len(wl_um)} | gsd={args.gsd} m | "
           f"patch={args.patch_size_m} m | output_grid={args.output_grid} | device={device}")
 
@@ -115,15 +142,19 @@ def main():
 
     first, saved = True, 0
     for p in tqdm(tifs, unit="tile"):
+        if os.path.exists(os.path.join(args.out_dir, os.path.splitext(os.path.basename(p))[0] + ".pt")):
+            continue                                    # gia' fatta: lo script e' riprendibile
         img = tifffile.imread(p)                       # (H, W, C)
-        if img.ndim != 3 or img.shape[2] < len(wl_um):
-            print(f"[WARN] salto {os.path.basename(p)}: shape {img.shape} (attese >= {len(wl_um)} bande)")
+        if W_synth is not None:                         # M al volo dal cubo AVIRIS
+            off, n_ch = args.band_offset, W_synth.shape[0]
+        else:                                           # H: offset ; M da tile a 8 bande: 0
+            off, n_ch = (args.band_offset if args.rep == "H" else 0), len(wl_um)
+        if img.ndim != 3 or img.shape[2] < off + n_ch:
+            print(f"[WARN] salto {os.path.basename(p)}: shape {img.shape} (attese >= {off + n_ch} bande)")
             continue
-        if img.shape[2] > len(wl_um):
-            # Le tile AVIRIS hanno 224 bande, ma il convert del gruppo usa le prime
-            # len(wl) (220): tronco per allineare al set di wavelength, coerente con
-            # come sono state derivate M1/M2.
-            img = img[:, :, :len(wl_um)]
+        img = img[:, :, off:off + n_ch]                 # canali allineati alle wavelength
+        if W_synth is not None:
+            img = np.tensordot(img.astype(np.float32), W_synth, axes=([2], [0]))   # (H, W, 8)
 
         x = torch.from_numpy(np.ascontiguousarray(img).astype(np.float32)).permute(2, 0, 1)  # (C,H,W)
         H0 = x.shape[1]

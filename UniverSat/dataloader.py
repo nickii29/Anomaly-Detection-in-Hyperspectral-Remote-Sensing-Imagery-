@@ -35,7 +35,7 @@ class UniverSatDataset(TorchDataset):
 
         if self.dataset_type == "floga":
             self.image_paths: List[Path] = self._gather_floga_paths()
-        elif self.dataset_type == "activefire_pairs":
+        elif self.dataset_type in ("activefire_pairs", "activefire_baby_pairs"):
             self.image_paths = self._gather_activefire_paths()
         elif self.dataset_type in ("flogapre", "flogapost"):
             if config.data_dir is None:
